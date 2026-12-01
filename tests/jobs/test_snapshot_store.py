@@ -141,16 +141,24 @@ def test_release_discards_stale_upload_when_another_writer_publishes(tmp_path, m
     assert store.current().asset_id == competing["id"]
 
 
-@pytest.mark.parametrize("local", [True, False])
-def test_publisher_splits_data_dubai_from_cloud_sources(tmp_path, monkeypatch, local):
+@pytest.mark.parametrize(
+    "options, expected, collect_energy",
+    [
+        ({}, set(publish_snapshot.HIGH_FREQUENCY_SOURCES) - {
+            "ded", "dld", "dubai_customs_air", "baker_hughes", "oil_opec", "fcsc",
+        }, True),
+        ({"local_only": True}, {
+            "ded", "dld", "dubai_customs_air", "baker_hughes", "oil_opec", "fcsc",
+        }, False),
+        ({"data_dubai_only": True}, {"ded", "dld", "dubai_customs_air"}, False),
+    ],
+)
+def test_publisher_splits_local_from_cloud_sources(tmp_path, monkeypatch, options, expected, collect_energy):
     from types import SimpleNamespace
 
-    def collect(results_dir, *, sources, collect_energy):
-        assert set(sources) == (
-            publish_snapshot.DATA_DUBAI_SOURCES if local
-            else set(publish_snapshot.HIGH_FREQUENCY_SOURCES) - publish_snapshot.DATA_DUBAI_SOURCES
-        )
-        assert collect_energy is not local
+    def collect(results_dir, *, sources, **kwargs):
+        assert set(sources) == expected
+        assert kwargs["collect_energy"] is collect_energy
         return {"installed": True}
 
     baseline = object()
@@ -160,5 +168,5 @@ def test_publisher_splits_data_dubai_from_cloud_sources(tmp_path, monkeypatch, l
         publish=lambda path, *, previous: SimpleNamespace(size=10, sha256="digest"),
     )
     monkeypatch.setattr(publish_snapshot, "refresh", collect)
-    result = publish_snapshot.publish_daily(store, tmp_path, data_dubai_only=local)
+    result = publish_snapshot.publish_daily(store, tmp_path, **options)
     assert result["status"] == "verified"

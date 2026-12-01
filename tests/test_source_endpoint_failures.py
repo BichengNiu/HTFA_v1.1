@@ -57,12 +57,36 @@ def test_access_denial_with_http_200_is_not_treated_as_missing_token():
     download.reject_access_page("<title>Official dataset</title>", "https://data.dubai/en/l/1")
 
 
-def test_customs_http_200_block_page_reports_access_denial(monkeypatch):
+def test_customs_http_200_block_page_reports_access_denial():
     response = BytesIO(b"<title>Request Rejected</title>")
     response.status = 200
-    monkeypatch.setattr(customs, "urlopen", lambda *a, **kw: response)
+    opener = SimpleNamespace(open=lambda *args, **kwargs: response)
     with pytest.raises(RuntimeError, match="rejected this collector host"):
-        customs.fetch_json("https://data.dubai/o/dda/data-services/dataset-download")
+        customs.fetch_json("https://data.dubai/o/dda/data-services/dataset-download",
+                           opener=opener, headers={})
+
+
+def test_customs_manifest_uses_the_dataset_page_session(monkeypatch):
+    from urllib.parse import parse_qs, urlsplit
+
+    requests = []
+
+    def open_request(request, **kwargs):
+        requests.append(request)
+        if len(requests) == 1:
+            return BytesIO(b"<script>Liferay.authToken = 'session-token';</script>")
+        assert request.get_header("X-csrf-token") == "session-token"
+        assert request.get_header("Referer") == requests[0].full_url
+        query = parse_qs(urlsplit(request.full_url).query)
+        assert query["datasetId"] == ["459114"]
+        assert query["pageSize"] == ["30"]
+        result = BytesIO(b'{"success": true, "data": {"metadata": [{"files": [{"file_name": "part.csv.gz"}]}]}}')
+        result.status = 200
+        return result
+
+    monkeypatch.setattr(customs, "build_opener", lambda *handlers: SimpleNamespace(open=open_request))
+    assert customs.fetch_manifest_pages(459114) == [{"file_name": "part.csv.gz"}]
+    assert urlsplit(requests[0].full_url).path == "/en/l/459114"
 
 
 def test_nepal_curl_empty_reply_retries_without_changing_session(monkeypatch):

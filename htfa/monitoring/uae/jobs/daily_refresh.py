@@ -16,7 +16,7 @@ import sys
 import tempfile
 import traceback
 
-from .paths import DATA_DIR, DB_PATH, WORKBOOK_PATH
+from .paths import DATA_DIR, DB_PATH, PROJECT_ROOT, WORKBOOK_PATH
 from .source_registry import SOURCES
 from .history_validation import validate_history
 
@@ -77,9 +77,10 @@ def run_worker(name, directory, results_dir, *, timeout=None):
     try:
         with (results_dir / f"{name}.log").open("w", encoding="utf-8") as log:
             completed = subprocess.run(
-                [sys.executable, "-m", "htfa.monitoring.uae.jobs.daily_refresh",
+                [sys.executable, "-c", "import runpy,sys;sys.path.insert(0,'.');"
+                 "runpy.run_module('htfa.monitoring.uae.jobs.daily_refresh',run_name='__main__')",
                  "--worker", name, "--result", str(result_path)],
-                env=env, stdout=log, stderr=subprocess.STDOUT, timeout=timeout,
+                cwd=PROJECT_ROOT, env=env, stdout=log, stderr=subprocess.STDOUT, timeout=timeout,
             )
         if result_path.exists():
             result = redact_result(json.loads(result_path.read_text(encoding="utf-8")), proxy)

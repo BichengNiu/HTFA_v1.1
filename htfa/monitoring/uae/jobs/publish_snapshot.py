@@ -18,6 +18,11 @@ from .data_dubai_proxy import SOURCES as DATA_DUBAI_SOURCES
 from .paths import DATA_DIR, DB_PATH, WORKBOOK_PATH
 
 
+# These official endpoints are accessible from the local collector and reject
+# requests from both GitHub-hosted runner operating systems.
+LOCAL_SOURCES = DATA_DUBAI_SOURCES | {"baker_hughes", "oil_opec", "fcsc"}
+
+
 def seed_from_repository():
     """Use the existing validated release once, when the object key is empty."""
     seed_database = ASSETS_DIR / DB_PATH.name
@@ -49,7 +54,7 @@ def seed_from_repository():
     shutil.copy2(seed_workbook, WORKBOOK_PATH)
 
 
-def publish_daily(store, results_dir, *, bootstrap=False, data_dubai_only=False):
+def publish_daily(store, results_dir, *, bootstrap=False, data_dubai_only=False, local_only=False):
     previous = store.current()
     if previous is None:
         if not bootstrap:
@@ -59,11 +64,10 @@ def publish_daily(store, results_dir, *, bootstrap=False, data_dubai_only=False)
         print("已发布验证通过的基准快照", flush=True)
     else:
         store.download(previous, DATA_DIR, include_workbook=True)
-    sources = tuple(
-        name for name in HIGH_FREQUENCY_SOURCES
-        if (name in DATA_DUBAI_SOURCES) == data_dubai_only
-    )
-    summary = refresh(results_dir, sources=sources, collect_energy=not data_dubai_only)
+    local = data_dubai_only or local_only
+    source_group = DATA_DUBAI_SOURCES if data_dubai_only else LOCAL_SOURCES
+    sources = tuple(name for name in HIGH_FREQUENCY_SOURCES if (name in source_group) == local)
+    summary = refresh(results_dir, sources=sources, collect_energy=not local)
     print(json.dumps(summary, ensure_ascii=False, default=str), flush=True)
     if not summary.get("installed"):
         raise RuntimeError("本次采集没有生成通过验证的快照")
@@ -75,7 +79,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--results-dir", required=True, type=Path)
     parser.add_argument("--bootstrap", action="store_true")
-    parser.add_argument("--data-dubai-only", action="store_true")
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument("--data-dubai-only", action="store_true")
+    scope.add_argument("--local-only", action="store_true")
     args = parser.parse_args()
     if DATA_DIR == ASSETS_DIR:
         parser.error("HTFA_UAE_DATA_DIR 必须指向独立的云端候选目录")
@@ -85,16 +91,17 @@ def main():
     store = ReleaseStore(os.environ.get("GITHUB_REPOSITORY") or REPOSITORY, token=token)
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     result = publish_daily(
-        store, args.results_dir, bootstrap=args.bootstrap, data_dubai_only=args.data_dubai_only,
+        store, args.results_dir, bootstrap=args.bootstrap,
+        data_dubai_only=args.data_dubai_only, local_only=args.local_only,
     )
     (args.results_dir / "remote-verification.json").write_text(
         json.dumps(result), encoding="utf-8",
     )
     print(json.dumps(result))
-    if args.data_dubai_only:
+    if args.data_dubai_only or args.local_only:
         summary = json.loads((args.results_dir / "summary.json").read_text(encoding="utf-8"))
         if summary["status"] != "ok":
-            raise SystemExit("部分 Data Dubai 来源采集失败，已发布通过校验的来源；请查看采集日志")
+            raise SystemExit("部分本机来源采集失败，已发布通过校验的来源；请查看采集日志")
 
 
 if __name__ == "__main__":

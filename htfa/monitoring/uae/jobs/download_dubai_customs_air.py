@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+from http.cookiejar import CookieJar
 import json
 import re
 import ssl
@@ -26,7 +27,7 @@ import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.request import Request, urlopen
+from urllib.request import HTTPCookieProcessor, HTTPSHandler, Request, build_opener, urlopen
 from urllib.error import HTTPError
 
 import certifi
@@ -51,17 +52,20 @@ DEFAULT_OUT = (
 RANGE_BYTES = 4 * 1024 * 1024
 
 
-def fetch_json(url: str) -> dict:
-    req = Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
-    with urlopen(req, timeout=120, context=_ssl_context()) as resp:
+def _reject_access_page(text: str, url: str) -> None:
+    if re.search(r"<title\b[^>]*>\s*Request Rejected\s*</title>", text, re.I):
+        raise RuntimeError(
+            f"Data Dubai rejected this collector host (HTTP 200 access-denial page); endpoint={url}"
+        )
+
+
+def fetch_json(url: str, *, opener, headers: dict[str, str]) -> dict:
+    req = Request(url, headers={"User-Agent": UA, "Accept": "application/json", **headers})
+    with opener.open(req, timeout=120) as resp:
         if resp.status != 200:
             raise RuntimeError(f"HTTP {resp.status} while fetching {url}")
         text = resp.read().decode("utf-8")
-        title = re.search(r"<title\b[^>]*>(.*?)</title>", text, re.I | re.S)
-        if title and title.group(1).strip().casefold() == "request rejected":
-            raise RuntimeError(
-                f"Data Dubai rejected this collector host (HTTP 200 access-denial page); endpoint={url}"
-            )
+        _reject_access_page(text, url)
         try:
             return json.loads(text)
         except json.JSONDecodeError as exc:
@@ -77,11 +81,20 @@ def fetch_manifest_pages(dataset_id: int, page_size: int = 30) -> list[dict]:
     The API returns at most ``page_size`` folders per page; pages are walked
     until a page comes back shorter than ``page_size`` (or empty).
     """
+    page_url = f"https://data.dubai/en/l/{dataset_id}?com_dda_data_and_statistics_ThemeId=36962"
+    opener = build_opener(HTTPCookieProcessor(CookieJar()), HTTPSHandler(context=_ssl_context()))
+    with opener.open(Request(page_url, headers={"User-Agent": UA}), timeout=120) as response:
+        html = response.read().decode("utf-8")
+    _reject_access_page(html, page_url)
+    token = re.search(r"Liferay\.authToken\s*=\s*'([^']+)'", html)
+    if not token:
+        raise RuntimeError(f"Data Dubai did not provide a portal session token; endpoint={page_url}")
+    headers = {"X-CSRF-Token": token.group(1), "Referer": page_url}
     files: list[dict] = []
     page = 1
     while True:
         url = f"{API_BASE}?datasetId={dataset_id}&page={page}&pageSize={page_size}&sortDir=desc"
-        payload = fetch_json(url)
+        payload = fetch_json(url, opener=opener, headers=headers)
         if not payload.get("success"):
             raise RuntimeError(f"manifest failed: {payload.get('message')}")
         folders = payload.get("data", {}).get("metadata", [])

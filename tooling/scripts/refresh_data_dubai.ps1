@@ -27,12 +27,13 @@ try {
     # Start-Process keeps UTF-8 output intact on Windows PowerShell 5.
     $stderrPath = Join-Path $results 'task-error.log'
     $stdoutPath = Join-Path $results 'task-output.log'
+    $entry = "import runpy,sys;sys.path.insert(0,'.');runpy.run_module('htfa.monitoring.uae.jobs.publish_snapshot',run_name='__main__')"
     $process = Start-Process -FilePath $python -WindowStyle Hidden -Wait -PassThru `
-        -ArgumentList @('-m', 'htfa.monitoring.uae.jobs.publish_snapshot',
-            '--data-dubai-only', '--results-dir', ('"{0}"' -f $results)) `
+        -ArgumentList @('-c', ('"{0}"' -f $entry),
+            '--local-only', '--results-dir', ('"{0}"' -f $results)) `
         -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath
     if ($process.ExitCode -ne 0) {
-        throw "Data Dubai refresh exited with code $($process.ExitCode). See $stderrPath and the source results."
+        throw "Local refresh exited with code $($process.ExitCode). See $stderrPath and the source results."
     }
     Add-Content -LiteralPath $log -Value "Completed $(Get-Date -Format o)" -Encoding UTF8
 } catch {
