@@ -11,7 +11,6 @@ from pathlib import Path
 import duckdb
 
 import htfa.monitoring.energy_supply.data.storage as data_store
-from htfa.monitoring.energy_supply.data.portwatch_client import request_budget
 from htfa.monitoring.energy_supply.processing import catalogs
 
 
@@ -79,14 +78,16 @@ def collect_candidate(
     now=None,
     seed=None,
     retry_only=False,
+    portwatch_ready=None,
 ):
+    """Build an energy candidate, optionally using PortWatch facts from the daily worker."""
     now = now or datetime.now(timezone.utc)
     before = inspect(original)
     shutil.copy2(seed or original, candidate)
     with data_store.job_database(candidate):
         import htfa.monitoring.energy_supply.processing.ais as ais
         import htfa.monitoring.energy_supply.processing.portwatch_history as portwatch_history
-        from htfa.monitoring.energy_supply.jobs import collector
+        from htfa.monitoring.energy_supply.jobs import collector, portwatch_snapshot
 
         data_store.initialize()
         import htfa.monitoring.energy_supply.processing.pipeline_catalog as pipeline_catalog
@@ -175,51 +176,54 @@ def collect_candidate(
                 logging.warning("船位更新失败，保留上次船位；继续港口更新：%s", exc)
         port_result = {"sources": {}}
         history_coverage = dict(previous.get("history_coverage", {}))
+        scheduled_portwatch = portwatch_ready is not None
+        shared_refreshed = False
+        shared_error = "本轮 UAE PortWatch 采集未成功"
         for kind in ("ports", "chokepoints"):
             try:
-                with source_checkpoint(candidate):
-                    last_source = data_store.meta(
-                        f"snapshot_portwatch_{kind}_completed_at",
-                        data_store.meta("snapshot_portwatch_completed_at", ""),
-                    )
-                    history_due = portwatch_history.needs_repair(now, kind=kind)
-                    due = (
-                        force_ports
-                        or history_due
-                        or (
-                            kind in pending
-                            if retry_only
-                            else not last_source
-                            or datetime.fromisoformat(last_source).date() < now.date()
-                        )
-                    )
-                    if due:
-                        source_before = inspect(candidate)
-                        with request_budget(3600 if history_due else 900):
-                            result = collector.collect_portwatch_run(
-                                strict=True, force=True, include_history=True, kind=kind
+                last_source = data_store.meta(
+                    f"snapshot_portwatch_{kind}_completed_at",
+                    data_store.meta("snapshot_portwatch_completed_at", ""),
+                )
+                due = (
+                    force_ports or scheduled_portwatch
+                    or (kind in pending if retry_only else not last_source
+                        or datetime.fromisoformat(last_source).date() < now.date())
+                    or portwatch_history.needs_repair(now, kind=kind)
+                )
+                if not due:
+                    continue
+                if portwatch_ready is None:
+                    from htfa.monitoring.uae.jobs import db, source_portwatch
+
+                    try:
+                        with source_checkpoint(candidate), db.connect(candidate) as con:
+                            started = datetime.now()
+                            shared = source_portwatch.update(con)
+                            db.log_run(
+                                con, "portwatch", "ok", started_at=started, note=shared["note"],
                             )
-                        if result.get("status") != "ok":
-                            raise RuntimeError("PortWatch未返回成功状态")
-                        validate_catalogs(
-                            {
-                                name: catalogs.load_catalog(name)
-                                for name in ("assets", "ports", "chokepoints")
-                            }
-                        )
-                        coverage = portwatch_history.validate_kind(kind)
-                        validate_progress(source_before, inspect(candidate))
-                        data_store.set_meta(
-                            f"snapshot_portwatch_{kind}_completed_at", now.isoformat()
-                        )
-                if due:
-                    source_results[kind].update(
-                        status="ok", last_successful_collection=now.isoformat()
+                    except Exception as exc:
+                        portwatch_ready = False
+                        shared_error = f"UAE PortWatch: {exc}"
+                    else:
+                        portwatch_ready = shared_refreshed = True
+                if not portwatch_ready:
+                    raise RuntimeError(shared_error)
+                with source_checkpoint(candidate):
+                    source_before = inspect(candidate)
+                    result = portwatch_snapshot.collect_kind(kind, now)
+                    validate_catalogs({
+                        name: catalogs.load_catalog(name)
+                        for name in ("assets", "ports", "chokepoints")
+                    })
+                    validate_progress(source_before, inspect(candidate))
+                    data_store.set_meta(
+                        f"snapshot_portwatch_{kind}_completed_at", now.isoformat()
                     )
-                    history_coverage[kind] = coverage
-                    port_result["sources"][kind] = result.get("sources", {}).get(
-                        kind, {}
-                    )
+                source_results[kind].update(status="ok", last_successful_collection=now.isoformat())
+                history_coverage[kind] = result["history"]
+                port_result["sources"][kind] = result
             except Exception as exc:
                 source_results[kind].update(
                     status="error", error=f"{type(exc).__name__}: {exc}"
@@ -301,6 +305,7 @@ def collect_candidate(
                 "source": pipelines["metadata"],
             },
             "portwatch": port_result,
+            "shared_portwatch_refreshed": shared_refreshed,
             "history_coverage": history_coverage,
             "before": before,
             "after": after,

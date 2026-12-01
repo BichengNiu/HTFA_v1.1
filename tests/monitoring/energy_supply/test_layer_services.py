@@ -2,7 +2,7 @@
 
 import ast
 import inspect
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -237,3 +237,52 @@ def test_portwatch_windows_verify_complete_pages_before_saving(
             == 0
         )
         assert storage.revision(kind) == revision
+
+
+def test_energy_portwatch_reuses_common_facts_and_fetches_only_other_ports(tmp_path, monkeypatch):
+    from htfa.monitoring.energy_supply.jobs import portwatch_snapshot as job
+
+    first = date(2026, 11, 20)
+    latest = date(2026, 11, 21)
+    now = datetime(2026, 11, 22, tzinfo=timezone.utc)
+    monkeypatch.setattr(job.portwatch_history, "ARCHIVE_START", first)
+    monkeypatch.setattr(job.portwatch, "port_catalog", lambda read: [
+        {"portid": "port1"}, {"portid": "fso2"}, {"portid": "facility_only"},
+    ])
+    monkeypatch.setattr(job.portwatch, "chokepoint_catalog", lambda read: [{"portid": "chokepoint6"}])
+    monkeypatch.setattr(job.portwatch, "port_risk_capacity", lambda ids: {})
+    regional_windows = []
+
+    def download(windows):
+        regional_windows.append(windows)
+        return [{"date": latest, "portid": "fso2", "portcalls": 7}]
+
+    monkeypatch.setattr(job.source, "download_port_windows", download)
+    with storage.job_database(tmp_path / "shared.duckdb"):
+        storage.initialize()
+        with storage.connect() as con:
+            con.execute("CREATE SCHEMA detail")
+            con.execute(job.source.UAE_TABLE_DDL)
+            con.execute(job.source.CHOKEPOINT_TABLE_DDL)
+            con.executemany(
+                "INSERT INTO detail.portwatch_uae_daily (date, portid, portname, country, iso3, portcalls) "
+                "VALUES (?, 'port1', 'UAE port', 'United Arab Emirates', 'ARE', ?)",
+                [(first, 4), (latest, 0)],
+            )
+            con.executemany(
+                "INSERT INTO detail.portwatch_chokepoint_daily (date, portid, portname, n_total) "
+                "VALUES (?, 'chokepoint6', 'Hormuz', 5)", [(first,), (latest,)],
+            )
+        storage.save_portwatch("ports", [{"date": first, "portid": "fso2", "portcalls": 9}], "old")
+        ports = job.collect_kind("ports", now)
+        chokes = job.collect_kind("chokepoints", now)
+        observed = storage.cached_portwatch_observations("ports", ("port1", "fso2"), first, latest)
+
+    assert regional_windows == [{(first, latest): ["fso2"]}]
+    assert ports["shared_rows"] == 2 and ports["regional_rows"] == 1
+    assert chokes["latest_day"] == latest.isoformat() and chokes["shared_rows"] == 2
+    assert ports["history"]["status"] == chokes["history"]["status"] == "complete"
+    assert {(row["portid"], row["date"]): row["portcalls"] for row in observed} == {
+        ("port1", first.isoformat()): 4, ("port1", latest.isoformat()): 0,
+        ("fso2", first.isoformat()): 9, ("fso2", latest.isoformat()): 7,
+    }

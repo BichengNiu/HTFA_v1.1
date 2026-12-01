@@ -56,15 +56,16 @@ def port_region_for(lat: float, lon: float) -> str | None:
     return region_for(lat, lon, GULF_PORT_REGIONS)
 
 
-def port_catalog(refresh_revision: str = "initial") -> list[dict]:
+def port_catalog(refresh_revision: str = "initial", *, read=None) -> list[dict]:
     from htfa.monitoring.energy_supply.processing.port_metadata import PORT_COUNTRIES
+    read = read or query
     # Fetch each selected country's full coastline, independent of AIS boxes.
     where = "country IN (" + ",".join(
         f"'{country}'" for country in sorted(PORT_COUNTRIES)) + ")"
     found = []
     offset = 0
     while True:
-        page = query(PORTS, where=where, outFields="portid,portname,country,lat,lon",
+        page = read(PORTS, where=where, outFields="portid,portname,country,lat,lon",
                       returnGeometry="false", resultOffset=offset, resultRecordCount=1000,
                       orderByFields="portid ASC")
         items = page.get("features", [])
@@ -317,13 +318,16 @@ def port_risk_capacity(port_ids: tuple[str, ...], refresh_revision: str = "initi
     return totals
 
 
-def chokepoint_catalog(refresh_revision: str = "initial") -> list[dict]:
+def chokepoint_catalog(refresh_revision: str = "initial", *, read=None) -> list[dict]:
+    read = read or query
     ids = FOCUS_CHOKEPOINT_IDS
     quoted = ",".join(f"'{point_id}'" for point_id in ids)
-    page = query(CHOKEPOINTS, where=f"portid IN ({quoted})", returnGeometry="false",
+    page = read(CHOKEPOINTS, where=f"portid IN ({quoted})", returnGeometry="false",
                   outFields="portid,portname,fullname,lat,lon", resultRecordCount=100)
     found = {item["attributes"]["portid"]: item["attributes"]
              for item in page.get("features", [])}
+    if set(found) != set(ids) or len(page["features"]) != len(ids) or page.get("exceededTransferLimit"):
+        raise ValueError("PortWatch 咽喉点目录缺少记录或存在重复")
     output = []
     for point_id in ids:
         if point_id in found:

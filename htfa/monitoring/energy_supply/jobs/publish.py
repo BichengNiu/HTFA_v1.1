@@ -67,7 +67,7 @@ def install_pair(candidate_db, candidate_workbook, database, workbook):
 
 
 def run(*, publish=False, retry_only=True, prepare_only=False,
-        database=DB_PATH, workbook=WORKBOOK_PATH):
+        database=DB_PATH, workbook=WORKBOOK_PATH, portwatch_ready=None):
     """Collect, derive and validate candidates before optional installation."""
     database, workbook = Path(database).resolve(), Path(workbook).resolve()
     if (workbook.parent / f"~${workbook.name}").exists():
@@ -89,7 +89,9 @@ def run(*, publish=False, retry_only=True, prepare_only=False,
                 shutil.copy2(database, candidate)
                 summary = {"status": "prepared_existing_facts"}
             else:
-                summary = collect_candidate(database, candidate, retry_only=retry_only)
+                summary = collect_candidate(
+                    database, candidate, retry_only=retry_only, portwatch_ready=portwatch_ready,
+                )
                 if not any(r["status"] == "ok" for r in summary["source_results"].values()):
                     return {**summary, "status": "skipped_no_successful_source"}
             with db.connect(candidate) as con:
@@ -97,6 +99,10 @@ def run(*, publish=False, retry_only=True, prepare_only=False,
                 con.execute("SET threads=2")
                 summary["metadata"] = complete_metadata(con)
             shutil.copy2(workbook, candidate_workbook)
+            if summary.get("shared_portwatch_refreshed"):
+                from htfa.monitoring.uae.jobs import source_portwatch
+
+                source_portwatch.merge(candidate_workbook, database=candidate)
             summary["dictionary"] = sync_workbook_dictionary(candidate_workbook, database=candidate)
             with db.connect(candidate) as con:
                 summary["report"] = publish_workbook(con, candidate_workbook)

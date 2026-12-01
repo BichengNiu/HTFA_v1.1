@@ -1,24 +1,19 @@
-from htfa.monitoring.energy_supply.data import queries
-
-"""Repair node/day holes from the retained archive start, with source evidence.
+"""Verify archived PortWatch coverage against the collector's validated windows.
 
 Only verified empty upstream results may remain missing; never manufacture zeros.
 """
-import logging
 import re
 from collections import defaultdict
-from concurrent.futures import ThreadPoolExecutor, as_completed
-from contextvars import copy_context
 from datetime import date, datetime, timedelta, timezone
 
 import htfa.monitoring.energy_supply.data.storage as data_store
+from htfa.monitoring.energy_supply.data import queries
 from htfa.monitoring.energy_supply.processing import catalogs
 
 AUDIT_PREFIX = "portwatch_history_coverage:"
 SOURCE_GAP_TTL = timedelta(days=7)
 MAX_CHUNK_DAYS = 90
 ARCHIVE_START = date(2019, 1, 1)
-logger = logging.getLogger(__name__)
 
 
 def _dates(first, last):
@@ -96,68 +91,50 @@ def needs_repair(now=None, kind=None):
     return False
 
 
-def repair(kind, ids, end, now=None):
-    import htfa.monitoring.energy_supply.data.portwatch_windows as portwatch_downloads
-    now = now or datetime.now(timezone.utc)
+def collection_windows(kind, ids, end, now):
+    """Request unresolved historic gaps and a two-week overlap for revisions."""
+    if not ids:
+        return {}
     state = _state(kind, ids, end)
     verified = _verified_missing(state["audit"], now)
-    unknown = state["missing"] - verified.keys()
+    recent = max(state["first"], end - timedelta(days=13))
+    windows = {(recent, end): sorted(ids)}
     by_node = defaultdict(set)
-    for node, day in unknown:
-        by_node[node].add(day)
-    batches = defaultdict(list)
-    for node, days in by_node.items():
+    for node, day in state["missing"] - verified.keys():
+        if day < recent:
+            by_node[node].add(day)
+    for node, days in sorted(by_node.items()):
         for first, last in _intervals(days):
             while first <= last:
                 stop = min(last, first + timedelta(days=MAX_CHUNK_DAYS - 1))
-                batches[first, stop].append(node)
+                windows.setdefault((first, stop), []).append(node)
                 first = stop + timedelta(days=1)
-    def download(first, last, chunk):
-        rows, query = portwatch_downloads.fetch_window(kind, chunk, first, last, force=True)
-        if not query.get("count_verified"):
-            raise ValueError(f"{kind} 历史补缺未完成上游记录数校验")
-        keys = {(str(row["portid"]), date.fromisoformat(str(row["date"])[:10])) for row in rows}
-        if len(keys) != len(rows) or any(node not in chunk or not first <= day <= last for node, day in keys):
-            raise ValueError(f"{kind} 历史补缺返回重复或越界记录")
-        stored = queries.portwatch_keys(kind, chunk, first, last)
-        if not keys <= stored:
-            raise ValueError(f"{kind} 上游已返回记录但未成功入库")
-        logger.info("%s 历史回补 %s 至 %s，%s 个节点，%s 条", kind, first, last, len(chunk), len(rows))
-        return query
+    return windows
 
-    jobs = []
-    for (first, last), nodes in sorted(batches.items()):
-        nodes.sort()
-        for offset in range(0, len(nodes), portwatch_downloads.BATCH_SIZE):
-            chunk = tuple(nodes[offset:offset + portwatch_downloads.BATCH_SIZE])
-            jobs.append((first, last, chunk))
-    queries = []
-    pool = ThreadPoolExecutor(max_workers=3)
-    futures = {pool.submit(copy_context().run, download, *job): job for job in jobs}
-    try:
-        for future in as_completed(futures):
-            first, last, chunk = futures[future]
-            queries.append(future.result())
-            for node in chunk:
-                for day in _dates(first, last):
-                    verified[node, day] = now
-    finally:
-        pool.shutdown(wait=True, cancel_futures=True)
-    after = _state(kind, ids, end)
-    report = _report(after, verified)
-    if report["unverified_missing_records"]:
-        raise ValueError(f"{kind} 仍有未校验的历史日期缺口")
-    # Retain dated evidence only for actual source omissions; retry after 7 days.
+
+def record_coverage(kind, ids, end, windows, now):
+    """Certify only absent keys covered by a complete, verified source query."""
+    state = _state(kind, ids, end)
+    verified = _verified_missing(state["audit"], now)
+    by_node = defaultdict(list)
+    for (first, last), nodes in windows.items():
+        for node in nodes:
+            by_node[node].append((first, last))
     remaining = defaultdict(set)
-    for node, day in after["missing"]:
-        remaining[node, verified[node, day]].add(day)
+    for node, day in state["missing"]:
+        if any(first <= day <= last for first, last in by_node[node]):
+            verified[node, day] = now
+        if (node, day) in verified:
+            remaining[node, verified[node, day]].add(day)
+    report = _report(state, verified)
+    if report["unverified_missing_records"]:
+        raise ValueError(f"{kind}: {report['unverified_missing_records']} unverified historical gaps")
     gaps = [{"node_id": node, "first": first.isoformat(), "last": last.isoformat(),
              "verified_at": checked.isoformat()}
             for (node, checked), days in sorted(remaining.items())
             for first, last in _intervals(days)]
-    report.update({"node_ids": list(ids), "checked_at": now.isoformat(), "source_missing": gaps,
-                   "repaired_records": len(state["missing"]) - len(after["missing"]),
-                   "repair_queries": queries})
+    report.update({"node_ids": list(state["ids"]), "checked_at": now.isoformat(),
+                   "source_missing": gaps})
     data_store.set_meta(AUDIT_PREFIX + kind, report)
     return report
 

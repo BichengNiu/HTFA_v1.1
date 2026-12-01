@@ -35,6 +35,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from threading import BoundedSemaphore
 from urllib.parse import urlencode
 
@@ -281,6 +282,11 @@ def _arcgis_json(service: str, params: dict) -> dict:
     raise RuntimeError("IMF ArcGIS retries exhausted")
 
 
+def query_arcgis(endpoint: str, **params: object) -> dict:
+    """Read PortWatch reference data through the same ArcGIS client as daily facts."""
+    return _arcgis_json(endpoint, params)
+
+
 def _arcgis_metadata(service: str) -> dict:
     """Read and verify the official metadata for the registered IMF layer."""
     item_id = HUB_DATASETS[service]
@@ -322,6 +328,7 @@ def _direct_arcgis_metadata(service: str, item_id: str) -> dict:
 def _download_arcgis_csv(
     service: str, destination: Path, columns: tuple[str, ...], where: str,
     *, metadata: dict | None = None, force: bool = True, portids: list[str] | None = None,
+    allow_empty: bool = False,
 ) -> str:
     """Save ``service`` rows matching ``where`` to ``destination`` using ``columns``.
 
@@ -330,6 +337,7 @@ def _download_arcgis_csv(
     ``metadata`` optionally shares the same service-version snapshot across ports.
     ``force=False`` permits a hash-verified cache of that same official version.
     ``portids`` selects indexed port/year queries, reconciled to the full ID list.
+    ``allow_empty`` permits an empty interval only after live count and ID checks.
     """
 
     metadata = _arcgis_metadata(service) if metadata is None else metadata
@@ -350,7 +358,7 @@ def _download_arcgis_csv(
 
     def parse_inventory(payload) -> list[int]:
         ids = payload.get("objectIds")
-        if (not isinstance(ids, list) or not ids
+        if (not isinstance(ids, list) or (not ids and not allow_empty)
                 or any(type(value) is not int or value < 0 for value in ids)
                 or len(ids) != len(set(ids))
                 or payload.get("exceededTransferLimit", False)
@@ -386,7 +394,7 @@ def _download_arcgis_csv(
     expected = _arcgis_json(service + "/query", {
         **query, "returnCountOnly": "true", "returnGeometry": "false",
     })["count"]
-    if not isinstance(expected, int) or expected <= 0:
+    if type(expected) is not int or expected < 0 or (expected == 0 and not allow_empty):
         raise ValueError("IMF ArcGIS returned an empty dataset")
     if expected != len(ids):
         raise ValueError("IMF ArcGIS object ID inventory disagrees with row count")
@@ -542,8 +550,8 @@ def _download_arcgis_csv(
                         write_json_atomic(cache_path, saved)
             raise ValueError("IMF ArcGIS rows or object IDs changed during download")
         parsed = parse_portwatch_csv(
-            temporary, columns, value_columns, string_columns=string_columns
-        )
+            temporary, columns, value_columns, string_columns=string_columns,
+        ) if expected else []
         partition = re.fullmatch(r"portid='([^']+)'", where)
         if partition and any(row["portid"] != partition[1] for row in parsed):
             raise ValueError("IMF ArcGIS returned rows outside the requested port")
@@ -581,6 +589,51 @@ def _same_version_cache(path, service, where, columns, value_columns, string_col
                 and (not partition or all(row["portid"] == partition[1] for row in rows)))
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return False
+
+
+def download_port_windows(windows: dict[tuple[date, date], list[str]]) -> list[dict]:
+    """Collect additional monitored ports with the UAE collector and its ID checks."""
+    if not windows:
+        return []
+    metadata = _arcgis_metadata(PORTS_SERVICE)
+    manifest = json.loads(UAE_FILE.with_suffix(".source.json").read_text(encoding="utf-8"))
+    version = metadata["editingInfo"]["dataLastEditDate"]
+    if manifest.get("service") != PORTS_SERVICE or manifest.get("dataLastEditDate") != version:
+        raise ValueError("IMF ArcGIS port vintage changed after the UAE download")
+    tasks = []
+    for (first, last), ids in sorted(windows.items()):
+        if first > last or last > date.today() or not ids or len(ids) != len(set(ids)):
+            raise ValueError("Invalid PortWatch port window")
+        if any(not re.fullmatch(r"(?:port|fso)\d+", pid) for pid in ids):
+            raise ValueError("Invalid PortWatch regional port ID")
+        ordered = sorted(ids)
+        tasks.extend((first, last, ordered[offset:offset + 25])
+                     for offset in range(0, len(ordered), 25))
+
+    def download(task):
+        first, last, ids = task
+        quoted = ",".join(f"'{pid}'" for pid in ids)
+        where = f"portid IN ({quoted}) AND date >= '{first}' AND date <= '{last}'"
+        key = hashlib.sha256(where.encode()).hexdigest()
+        path = cache / f"regional_{key}.csv"
+        _download_arcgis_csv(PORTS_SERVICE, path, UAE_REQUIRED_COLUMNS, where,
+                             metadata=metadata, allow_empty=True)
+        receipt = json.loads(path.with_suffix(".source.json").read_text(encoding="utf-8"))
+        if receipt["rows"] == 0:
+            return []
+        rows = parse_portwatch_csv(path, UAE_REQUIRED_COLUMNS, UAE_VALUE_COLUMNS,
+                                   string_columns=UAE_STRING_COLUMNS)
+        if any(row["portid"] not in ids or not first <= row["date"] <= last for row in rows):
+            raise ValueError("IMF ArcGIS returned rows outside the requested port window")
+        return rows
+
+    with TemporaryDirectory(prefix="regional-portwatch-", dir=RAW_DIR) as temporary:
+        cache = Path(temporary)
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            rows = [row for batch in pool.map(download, tasks) for row in batch]
+    if _arcgis_metadata(PORTS_SERVICE)["editingInfo"]["dataLastEditDate"] != version:
+        raise ValueError("IMF ArcGIS port vintage changed during regional download")
+    return rows
 
 
 def parse_portwatch_csv(
@@ -899,7 +952,7 @@ def _sheet_payload(
     }
 
 
-def merge(workbook_path: Path) -> dict:
+def merge(workbook_path: Path, *, database: Path | None = None) -> dict:
     """把 PortWatch 日度数据按月聚合，写回 月度_PortWatch（UAE 9 + 霍尔木兹 4 指标）。
 
     数据全部从 uae.duckdb 读取（先 duckdb 后 Excel）；每次调用重建该 sheet，
@@ -913,7 +966,7 @@ def merge(workbook_path: Path) -> dict:
     if not helper_path.is_file():
         raise FileNotFoundError(f"Excel writer helper not found: {helper_path}")
 
-    con = db.connect(read_only=True)
+    con = db.connect(database, read_only=True)
     try:
         observations = _monthly_observations(con)
     finally:
@@ -925,7 +978,7 @@ def merge(workbook_path: Path) -> dict:
     with payload_json_file(
         payload,
         prefix=".portwatch-sheet-",
-        directory=DATA_DIR,
+        directory=workbook_path.parent,
     ) as payload_path:
         run_powershell_sheet_writer(
             helper_path, workbook_path, payload_path, TARGET_SHEET

@@ -20,19 +20,19 @@ from .paths import DATA_DIR, DB_PATH, PROJECT_ROOT, WORKBOOK_PATH
 from .source_registry import SOURCES
 from .history_validation import validate_history
 
-# The quarterly/annual jobs remain manual; energy has its own live collector.
+# Quarterly and annual jobs remain manual. Energy collects AIS in its own worker.
 HIGH_FREQUENCY_SOURCES = tuple(name for name in SOURCES if name not in {
     "eia_liquids", "fcsc_gdp", "fcsc_annual",
     "wdi_gcc",
 })
 
 
-def worker(name):
+def worker(name, *, portwatch_ready=False):
     """Run one source or final publication in its isolated process."""
     from . import db
     if name == "energy":
         from htfa.monitoring.energy_supply.jobs.publish import run
-        outcome = run(publish=True, retry_only=False)
+        outcome = run(publish=True, retry_only=False, portwatch_ready=portwatch_ready)
         if outcome.get("status") == "skipped_no_successful_source":
             raise RuntimeError(json.dumps(outcome, ensure_ascii=False, default=str))
         return outcome
@@ -58,7 +58,7 @@ def worker(name):
     return {"status": "ok", "update": results[name], "merge": result}
 
 
-def run_worker(name, directory, results_dir, *, timeout=None):
+def run_worker(name, directory, results_dir, *, timeout=None, portwatch_ready=False):
     """Execute a bounded worker; keep logs and structured results outside Git."""
     result_path = results_dir / f"{name}.json"
     if timeout is None:
@@ -79,7 +79,8 @@ def run_worker(name, directory, results_dir, *, timeout=None):
             completed = subprocess.run(
                 [sys.executable, "-c", "import runpy,sys;sys.path.insert(0,'.');"
                  "runpy.run_module('htfa.monitoring.uae.jobs.daily_refresh',run_name='__main__')",
-                 "--worker", name, "--result", str(result_path)],
+                 "--worker", name, "--result", str(result_path),
+                 *(["--portwatch-ready"] if portwatch_ready else [])],
                 cwd=PROJECT_ROOT, env=env, stdout=log, stderr=subprocess.STDOUT, timeout=timeout,
             )
         if result_path.exists():
@@ -139,7 +140,12 @@ def refresh(results_dir, *, sources=HIGH_FREQUENCY_SOURCES, collect_energy=True)
         for name in [*sources, *(["energy"] if collect_energy else [])]:
             copy_pair(candidate, checkpoint)
             print(f"[daily] {name}: started", flush=True)
-            outcome = run_worker(name, candidate, results_dir)
+            if name == "energy":
+                outcome = run_worker(
+                    name, candidate, results_dir, portwatch_ready="portwatch" in successful,
+                )
+            else:
+                outcome = run_worker(name, candidate, results_dir)
             if outcome.get("status") != "error":
                 try:
                     outcome["history_validation"] = validate_history(
@@ -190,11 +196,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--worker")
     parser.add_argument("--result", type=Path)
+    parser.add_argument("--portwatch-ready", action="store_true")
     parser.add_argument("--results-dir", type=Path, default=Path(".cache/daily-refresh"))
     args = parser.parse_args()
     if args.worker:
         try:
-            result = worker(args.worker)
+            result = worker(args.worker, portwatch_ready=args.portwatch_ready)
             code = 0
         except Exception as exc:
             traceback.print_exc()
