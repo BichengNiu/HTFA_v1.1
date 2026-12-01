@@ -16,7 +16,7 @@ from curl_cffi import requests
 
 def endpoint_plans() -> list[tuple[str, str, dict]]:
     """Return public URLs and request options; never include private credentials."""
-    from . import source_fcsc, source_foreign_labour, source_oil, source_public_market
+    from . import source_baker_hughes, source_fcsc, source_foreign_labour, source_oil, source_public_market
 
     plans = [
         ("EIA API (public demo)", source_oil.EIA_BRENT_API_URL + "?" + urlencode({
@@ -26,6 +26,10 @@ def endpoint_plans() -> list[tuple[str, str, dict]]:
         ("EIA XLS", source_oil.EIA_BRENT_XLS_URL, {}),
         ("IMF PCPS", source_oil.IMF_DUBAI_API_URL, {}),
         ("OPEC MOMR", source_oil.OPEC_MOMR_HOME_URL, {}),
+        ("OPEC official report index", "https://www.opec.org/monthly-oil-market-report.html", {}),
+        ("OPEC current report download page", "https://momr.opec.org/pdf-download/", {}),
+        ("Baker Hughes report list", source_baker_hughes.BAKER_WORLDWIDE_URL, {}),
+        ("Baker Hughes alternate report list", source_baker_hughes.BAKER_WORLDWIDE_ALTERNATE_URL, {}),
         ("FCSC CPI", source_fcsc.DATA_URL, {"headers": {
             "Accept": source_fcsc.ACCEPT_CSV, "Referer": source_fcsc.EXPLORER_URL,
         }}),

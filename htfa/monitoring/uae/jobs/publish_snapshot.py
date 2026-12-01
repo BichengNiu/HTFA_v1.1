@@ -18,8 +18,6 @@ from .data_dubai_proxy import SOURCES as DATA_DUBAI_SOURCES
 from .paths import DATA_DIR, DB_PATH, WORKBOOK_PATH
 
 
-# These official endpoints are accessible from the local collector and reject
-# requests from both GitHub-hosted runner operating systems.
 LOCAL_SOURCES = DATA_DUBAI_SOURCES | {"baker_hughes", "oil_opec", "fcsc"}
 
 
@@ -54,7 +52,16 @@ def seed_from_repository():
     shutil.copy2(seed_workbook, WORKBOOK_PATH)
 
 
-def publish_daily(store, results_dir, *, bootstrap=False, data_dubai_only=False, local_only=False):
+def publish_daily(store, results_dir, *, bootstrap=False,
+                  data_dubai_only=False, local_only=False, cloud_sources=()):
+    cloud_sources = frozenset(cloud_sources)
+    if cloud_sources - LOCAL_SOURCES:
+        raise ValueError("HTFA_UAE_CLOUD_SOURCES may list only the six locally scheduled sources")
+    local = data_dubai_only or local_only
+    source_group = DATA_DUBAI_SOURCES if data_dubai_only else LOCAL_SOURCES - cloud_sources
+    sources = tuple(name for name in HIGH_FREQUENCY_SOURCES if (name in source_group) == local)
+    if not sources:
+        raise ValueError("No sources selected for publication")
     previous = store.current()
     if previous is None:
         if not bootstrap:
@@ -64,9 +71,6 @@ def publish_daily(store, results_dir, *, bootstrap=False, data_dubai_only=False,
         print("已发布验证通过的基准快照", flush=True)
     else:
         store.download(previous, DATA_DIR, include_workbook=True)
-    local = data_dubai_only or local_only
-    source_group = DATA_DUBAI_SOURCES if data_dubai_only else LOCAL_SOURCES
-    sources = tuple(name for name in HIGH_FREQUENCY_SOURCES if (name in source_group) == local)
     summary = refresh(results_dir, sources=sources, collect_energy=not local)
     print(json.dumps(summary, ensure_ascii=False, default=str), flush=True)
     if not summary.get("installed"):
@@ -90,9 +94,11 @@ def main():
         parser.error("缺少 GitHub Release 发布凭据")
     store = ReleaseStore(os.environ.get("GITHUB_REPOSITORY") or REPOSITORY, token=token)
     DATA_DIR.mkdir(parents=True, exist_ok=True)
+    cloud_sources = tuple(name.strip() for name in os.getenv("HTFA_UAE_CLOUD_SOURCES", "").split(",")
+                          if name.strip())
     result = publish_daily(
         store, args.results_dir, bootstrap=args.bootstrap,
-        data_dubai_only=args.data_dubai_only, local_only=args.local_only,
+        data_dubai_only=args.data_dubai_only, local_only=args.local_only, cloud_sources=cloud_sources,
     )
     (args.results_dir / "remote-verification.json").write_text(
         json.dumps(result), encoding="utf-8",

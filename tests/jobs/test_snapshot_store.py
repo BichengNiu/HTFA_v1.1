@@ -163,6 +163,13 @@ def test_release_discards_stale_upload_when_another_writer_publishes(tmp_path, m
             "ded", "dld", "dubai_customs_air", "baker_hughes", "oil_opec", "fcsc",
         }, False),
         ({"data_dubai_only": True}, {"ded", "dld", "dubai_customs_air"}, False),
+        ({"cloud_sources": ("dld", "fcsc")}, set(publish_snapshot.HIGH_FREQUENCY_SOURCES) - {
+            "ded", "dubai_customs_air", "baker_hughes", "oil_opec",
+        }, True),
+        ({"local_only": True, "cloud_sources": ("dld", "fcsc")}, {
+            "ded", "dubai_customs_air", "baker_hughes", "oil_opec",
+        }, False),
+        ({"cloud_sources": publish_snapshot.LOCAL_SOURCES}, set(publish_snapshot.HIGH_FREQUENCY_SOURCES), True),
     ],
 )
 def test_publisher_splits_local_from_cloud_sources(tmp_path, monkeypatch, options, expected, collect_energy):

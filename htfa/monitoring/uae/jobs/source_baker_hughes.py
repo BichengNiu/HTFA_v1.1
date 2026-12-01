@@ -39,6 +39,7 @@ from ._official_download import download_file, fetch_bytes  # noqa: E402
 
 RAW_DIR = DATA_DIR / "raw" / "baker_hughes"
 BAKER_WORLDWIDE_URL = "https://bakerhughesrigcount.gcs-web.com/intl-rig-count"
+BAKER_WORLDWIDE_ALTERNATE_URL = "https://rigcount.bakerhughes.com/intl-rig-count"
 # The public rig-count endpoint accepts this compatibility user agent while
 # rejecting curl/8.0 and the shared HTFA browser header from the same client.
 BAKER_USER_AGENT = "Mozilla/5.0"
@@ -256,11 +257,11 @@ def _dictionary_rows() -> list[dict]:
     ]
 
 
-def _discover_latest_worldwide_report() -> tuple[str, Path]:
+def _discover_latest_worldwide_report(page_url: str = BAKER_WORLDWIDE_URL) -> tuple[str, Path]:
     """Discover the current international Excel report from Baker Hughes."""
 
     html = fetch_bytes(
-        BAKER_WORLDWIDE_URL,
+        page_url,
         user_agent=BAKER_USER_AGENT,
     ).decode("utf-8")
     for match in _BAKER_LINK_RE.finditer(html):
@@ -271,8 +272,13 @@ def _discover_latest_worldwide_report() -> tuple[str, Path]:
         title = " ".join(body.split()).casefold()
         if "worldwide rig count report" not in title or "new report" not in title:
             continue
-        url = urljoin(BAKER_WORLDWIDE_URL, href_match.group("href"))
-        identifier = Path(urlparse(url).path).name
+        url = urljoin(page_url, href_match.group("href"))
+        origin = urlparse(url)
+        if origin.scheme != "https" or origin.hostname not in {
+            urlparse(BAKER_WORLDWIDE_URL).hostname, urlparse(BAKER_WORLDWIDE_ALTERNATE_URL).hostname,
+        }:
+            raise ValueError("Baker Hughes 当前报告链接来源不符")
+        identifier = Path(origin.path).name
         if not identifier:
             raise ValueError("Baker Hughes 当前报告链接没有文件标识")
         suffix = identifier if identifier.lower().endswith((".xlsx", ".xls")) else f"{identifier}.xlsx"
@@ -281,21 +287,22 @@ def _discover_latest_worldwide_report() -> tuple[str, Path]:
 
 
 def _download_latest_worldwide_report() -> str:
-    url, target = _discover_latest_worldwide_report()
-    status = download_file(
-        url,
-        target,
-        # The landing page discovers the current report, but the newest
-        # report file can also be revised in place.
-        force=True,
-        min_bytes=10_000,
-        referer=BAKER_WORLDWIDE_URL,
-        user_agent=BAKER_USER_AGENT,
-    )
-    return (
-        f"官网报告：{target.name}（{'新增下载' if status == 'downloaded' else '复用缓存'}）；"
-        f"来源 {url}"
-    )
+    errors = []
+    for page_url in (BAKER_WORLDWIDE_URL, BAKER_WORLDWIDE_ALTERNATE_URL):
+        try:
+            url, target = _discover_latest_worldwide_report(page_url)
+            status = download_file(
+                url, target, force=True, min_bytes=10_000,
+                referer=page_url, user_agent=BAKER_USER_AGENT,
+            )
+        except (OSError, RuntimeError, ValueError) as exc:
+            errors.append(f"{page_url}: {exc}")
+            continue
+        return (
+            f"官网报告：{target.name}（{'新增下载' if status == 'downloaded' else '复用缓存'}）；"
+            f"来源 {url}"
+        )
+    raise RuntimeError("Baker Hughes 官方入口均未能下载当前报告。" + " | ".join(errors))
 
 
 # ---------------------------------------------------------------------------

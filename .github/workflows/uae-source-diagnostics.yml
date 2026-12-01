@@ -15,7 +15,7 @@ on:
           - windows-latest
         default: ubuntu-latest
       verify_updates:
-        description: Verify labour and daily market collection against an isolated snapshot
+        description: Verify selected collectors against an isolated snapshot
         type: boolean
         default: false
       verify_sources:
@@ -57,7 +57,7 @@ permissions:
 jobs:
   diagnose:
     runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
-    timeout-minutes: 30
+    timeout-minutes: ${{ inputs.verify_updates && 160 || 30 }}
     env:
       PYTHONUNBUFFERED: '1'
       PYTHONIOENCODING: utf-8

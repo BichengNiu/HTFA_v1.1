@@ -60,6 +60,7 @@ jobs:
           HTFA_UAE_DATA_DIR: ${{ runner.temp }}/htfa-snapshot
           BOOTSTRAP_SNAPSHOT: ${{ inputs.bootstrap && '--bootstrap' || '' }}
           GH_TOKEN: ${{ github.token }}
+          HTFA_UAE_CLOUD_SOURCES: ${{ vars.HTFA_UAE_CLOUD_SOURCES }}
         run: |
           args=(--results-dir "$RUNNER_TEMP/daily-refresh")
           if [[ -n "$BOOTSTRAP_SNAPSHOT" ]]; then

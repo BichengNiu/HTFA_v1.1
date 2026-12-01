@@ -43,6 +43,7 @@
 
 - 可选 Actions Secret `HTFA_DATA_DUBAI_PROXY_URL` 为 DED、DLD、海关航空三个采集子进程配置 HTTP/HTTPS 代理；其他来源与 Release 发布不使用该配置。`cdn.data.dubai` 保持直连，代理用于门户和下载清单。配置必须是有权使用的代理 URL，凭据不入库、不入日志；目标站 TLS 校验保持启用。
 - 启用代理后，先手动运行 **Diagnose UAE source endpoints** 的 `data_dubai_proxy` 检查实时清单及 CDN 下载，再以 `verify_updates` 和 `verify_sources=ded,dld,dubai_customs_air` 验证隔离快照的完整入库与合并。出口国家或服务商标签不代表实际可用，检查失败不得视为采集恢复。
+- 当前由 Windows 负责的来源，在 **Diagnose UAE source endpoints** 中通过 `verify_updates` 的在线下载、入库、合并及历史校验后，可填入 Actions 仓库变量 `HTFA_UAE_CLOUD_SOURCES`，以逗号分隔来源名。确认云端正式发布后，可在 Windows 任务环境设置同一变量以避免重复采集。
 
 - `.github/workflows/energy-supply.yml` 在迪拜时间每日 09:00 执行，GitHub 调度可能延迟。保活工作流独立运行。
 - DED、DLD、迪拜海关航空运单、Baker Hughes、OPEC 和 FCSC CPI 由 Windows 计划任务 `HTFA Local Data Refresh` 每日迪拜时间 10:00 执行 `tooling/scripts/refresh_data_dubai.ps1`。任务使用已保存的 Git Credential Manager 凭据，需本机联网且任务账号已登录。候选数据及日志位于 `%LOCALAPPDATA%\HTFA\DataDubai`。两个发布入口均使用最新 Release 作为基线，远端基线变化时重新采集。
