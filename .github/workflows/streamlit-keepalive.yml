@@ -2,8 +2,9 @@ name: HTFA Streamlit keepalive
 
 on:
   schedule:
-    # UTC 00:17, 06:17, 12:17, 18:17; Dubai 04:17, 10:17, 16:17, 22:17.
-    - cron: '17 */6 * * *'
+    # Visit the app every four hours. The midnight UTC run also sends a GitHub update.
+    - cron: '17 0 * * *'
+    - cron: '17 4,8,12,16,20 * * *'
   workflow_dispatch:
   push:
     branches: [main]
@@ -41,6 +42,7 @@ jobs:
           python -m pip install --disable-pip-version-check -r tooling/requirements/requirements-keepalive.txt
           python -m playwright install --with-deps chromium
       - name: Clean, push empty commit, and verify remote main
+        if: github.event_name == 'schedule' && github.event.schedule == '17 0 * * *'
         shell: bash
         run: |
           set -euo pipefail

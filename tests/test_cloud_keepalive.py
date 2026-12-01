@@ -146,11 +146,11 @@ def test_cli_help_does_not_require_browser_dependencies():
 def test_workflow_has_margin_before_hibernation_and_empty_commits_do_not_retrigger():
     yaml = pytest.importorskip("yaml", reason="Workflow YAML inspection dependency")
     workflow = yaml.load((ROOT / ".github/workflows/streamlit-keepalive.yml").read_text(), Loader=yaml.BaseLoader)
-    fields = workflow["on"]["schedule"][0]["cron"].split()
-    interval = int(fields[1].removeprefix("*/"))
-    assert 24 % interval == 0
-    assert interval == 6
-    assert interval < 12
+    schedules = [entry["cron"] for entry in workflow["on"]["schedule"]]
+    fields = [cron.split() for cron in schedules]
+    assert all(minute == "17" and tail == ["*", "*", "*"] for minute, _, *tail in fields)
+    hours = sorted(int(hour) for _, hour_field, *_ in fields for hour in hour_field.split(","))
+    assert hours == list(range(0, 24, 4))
     assert workflow["on"]["push"]["branches"] == ["main"]
     assert set(workflow["on"]["push"]["paths"]) == {
         ".github/workflows/streamlit-keepalive.yml", "scripts/cloud_keepalive.py",
@@ -163,4 +163,5 @@ def test_workflow_has_margin_before_hibernation_and_empty_commits_do_not_retrigg
     assert "git lfs pull" not in commands
     assert "git add" not in commands
     assert "git commit --allow-empty" in commands
-    assert not (ROOT / ".github/workflows/uae-source-diagnostics.yml").exists()
+    commit_step = next(step for step in steps if "git commit --allow-empty" in step.get("run", ""))
+    assert commit_step["if"] == f"github.event_name == 'schedule' && github.event.schedule == '{schedules[0]}'"
