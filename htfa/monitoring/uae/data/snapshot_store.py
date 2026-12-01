@@ -9,6 +9,8 @@ import tempfile
 from zipfile import ZIP_DEFLATED, ZipFile
 
 import requests
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 from htfa.monitoring.uae.contracts.paths import PROJECT_ROOT
 
@@ -46,6 +48,13 @@ class ReleaseStore:
         self.upload = f"https://uploads.github.com/repos/{repository}/releases"
         self.session = requests.Session()
         self.session.headers["Accept"] = "application/vnd.github+json"
+        self.session.mount(
+            f"{self.api}/releases/tags/",
+            HTTPAdapter(max_retries=Retry(
+                total=2, allowed_methods={"GET"}, status_forcelist={502, 503, 504},
+                backoff_factor=0.5, respect_retry_after_header=False, raise_on_status=False,
+            )),
+        )
         if token:
             self.session.headers["Authorization"] = f"Bearer {token}"
 

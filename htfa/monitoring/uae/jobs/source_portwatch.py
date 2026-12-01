@@ -284,6 +284,8 @@ def _arcgis_metadata(service: str) -> dict:
             raise
         # The Hub entry can disappear while its first-party layer is available.
         layer = json.loads(fetch_bytes(f"{service}?f=pjson", browser_transport=True, timeout=_ARCGIS_TIMEOUT))
+        if error := layer.get("error"):
+            raise RuntimeError(f"IMF ArcGIS layer could not be read: {service}: {error}") from exc
         vintage = layer.get("editingInfo", {}).get("dataLastEditDate")
         if (layer.get("id") != 0 or layer.get("serviceItemId") != item_id
                 or type(vintage) is not int or vintage <= 0):

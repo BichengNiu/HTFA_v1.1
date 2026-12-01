@@ -113,6 +113,18 @@ def test_release_replacement_preserves_verified_snapshot_on_upload_failure(tmp_p
         assert cache.database_path() == second_path
 
 
+def test_initial_release_http_error_is_reported_as_unavailable(caplog):
+    from types import SimpleNamespace
+
+    store = ReleaseStore()
+    store.session = SimpleNamespace(get=lambda *args, **kwargs: Response(502))
+    cache = SnapshotCache(store)
+    with cache.directory, pytest.raises(OSError, match="无法读取 GitHub Release"):
+        cache.database_path()
+    assert "HTTP 502" in caplog.text
+    assert "未取得" in caplog.text
+
+
 def test_release_discards_stale_upload_when_another_writer_publishes(tmp_path, monkeypatch):
     release = Release()
     store = ReleaseStore()

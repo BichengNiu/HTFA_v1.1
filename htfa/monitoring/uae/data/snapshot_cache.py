@@ -8,6 +8,7 @@ from threading import Lock
 import time
 
 import duckdb
+from requests import HTTPError
 
 from .snapshot_store import DATABASE_NAME, configured_store
 
@@ -25,6 +26,7 @@ class SnapshotCache:
         with self.lock:
             if time.monotonic() < self.check_after:
                 return self.path or local_path
+            current = None
             try:
                 current = self.store.current()
                 if current is None:
@@ -35,9 +37,13 @@ class SnapshotCache:
                 if current != self.snapshot:
                     self._load(current)
             except Exception as exc:
+                detail = type(exc).__name__
+                if isinstance(exc, HTTPError) and exc.response is not None:
+                    detail = f"HTTP {exc.response.status_code}"
+                logging.warning("监测快照刷新失败（%s，GitHub 附件 ID：%s）",
+                                detail, current.asset_id if current else "未取得")
                 if self.path is None:
-                    raise RuntimeError("无法读取 GitHub Release 中的监测快照") from exc
-                logging.warning("刷新监测快照失败，继续使用已验证的缓存 (%s)", type(exc).__name__)
+                    raise OSError("无法读取 GitHub Release 中的监测快照") from exc
                 self.check_after = time.monotonic() + 30
             else:
                 self.check_after = time.monotonic() + 300
