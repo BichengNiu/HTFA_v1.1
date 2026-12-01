@@ -9,7 +9,12 @@ from htfa.monitoring.uae.processing.periods import (
     through_month,
 )
 from htfa.monitoring.uae.contracts.oil.revenue import PRICE_COLUMN, REVENUE_COLUMN
-from htfa.monitoring.uae.contracts.oil.war_pressure import PRESSURE_LABEL, RAW_LABELS
+from htfa.monitoring.uae.contracts.oil.hormuz_attacks import (
+    HORMUZ_ATTACKS_LABEL,
+    HORMUZ_ATTACKS_SOURCE,
+    HORMUZ_ATTACKS_UNIT,
+)
+from htfa.monitoring.uae.contracts.oil.war_pressure import RAW_LABELS
 from htfa.monitoring.uae.ui.plot_helpers import (
     create_report_axis,
     WAR_START_DATE,
@@ -33,27 +38,6 @@ def _annotate_bar_values(axis, frame: pd.DataFrame, labels: tuple[str, ...]) -> 
         values = [f"{float(value):g}" for value in series]
         axis.bar_label(
             container, labels=values, padding=2, fontsize=8, color="#222222", zorder=10
-        )
-
-
-def _annotate_line_values_above(axis, label: str, *, decimals: int = 1) -> None:
-    """在单条线序列的每个数据点正上方显示数值。"""
-    line = next((item for item in axis.get_lines() if item.get_label() == label), None)
-    if line is None:
-        return
-    for x_value, y_value in zip(line.get_xdata(), line.get_ydata(), strict=False):
-        if pd.isna(y_value):
-            continue
-        axis.annotate(
-            f"{float(y_value):.{decimals}f}",
-            xy=(x_value, y_value),
-            xytext=(0, 6),
-            textcoords="offset points",
-            ha="center",
-            va="bottom",
-            fontsize=8,
-            color=line.get_color(),
-            zorder=10,
         )
 
 
@@ -122,28 +106,26 @@ def build_war_pressure_raw_figure(values: pd.DataFrame, source_text: str) -> Fig
     return figure
 
 
-def build_war_pressure_index_figure(values: pd.DataFrame, source_text: str) -> Figure:
-    """构建三类武器强权重 ``log1p`` 日度和的月度战争压力指数图。"""
-    frame = values.loc[:, [PRESSURE_LABEL]].dropna(how="all").sort_index()
+def build_hormuz_attacks_figure(values: pd.Series) -> Figure:
+    frame = values.dropna().rename(HORMUZ_ATTACKS_LABEL).to_frame()
     figure, returned_axis = plot_series(
         frame,
         facet=False,
         colors=[DARK_RED],
-        title="战争压力指数",
+        title=HORMUZ_ATTACKS_LABEL,
         xtitle="",
-        ytitle="指数",
+        ytitle=HORMUZ_ATTACKS_UNIT,
         ytitle_position="side",
         year_ruler=True,
         monthly_ticks=True,
         grid=True,
-        show_legend=True,
-        note=source_note(source_text),
+        show_legend=False,
+        note=source_note(HORMUZ_ATTACKS_SOURCE),
         note_loc="left",
         ax=create_report_axis(),
-        units={PRESSURE_LABEL: "指数"},
+        bar_series=[HORMUZ_ATTACKS_LABEL],
     )
-    axis = normalize_ts_axis(returned_axis)
-    _annotate_line_values_above(axis, PRESSURE_LABEL)
+    _annotate_bar_values(normalize_ts_axis(returned_axis), frame, (HORMUZ_ATTACKS_LABEL,))
     apply_htfa_fonts(figure)
     return figure
 

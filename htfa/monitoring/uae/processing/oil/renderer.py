@@ -2,7 +2,6 @@ from __future__ import annotations
 import pandas as pd
 from htfa.monitoring.uae.processing.periods import through_last_complete_month
 from htfa.monitoring.uae.contracts.oil.war_pressure import (
-    PRESSURE_LABEL,
     RAW_LABELS,
     WarPressureData,
 )
@@ -26,7 +25,7 @@ def _latest_change(
 
 def _complete_war_pressure_values(data: WarPressureData) -> pd.DataFrame:
     """删除 WAM 中观测天数不足一个自然月的月度行。"""
-    values = data.values.loc[:, [*RAW_LABELS, PRESSURE_LABEL]].sort_index()
+    values = data.values.loc[:, list(RAW_LABELS)].sort_index()
     days = data.observation_days.reindex(values.index)
     required_days = pd.PeriodIndex(values.index, freq="M").days_in_month
     complete = days.ge(required_days).fillna(False)

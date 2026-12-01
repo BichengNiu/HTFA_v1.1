@@ -11,7 +11,8 @@ import pytest
 
 from tests.analysis.uae._helpers import report_source
 
-from htfa.monitoring.uae.ui.oil.charts import build_war_pressure_index_figure, build_war_pressure_raw_figure
+from htfa.monitoring.uae.ui.oil.charts import build_hormuz_attacks_figure, build_war_pressure_raw_figure
+from htfa.monitoring.uae.contracts.oil.hormuz_attacks import HORMUZ_ATTACKS_LABEL, HORMUZ_ATTACKS_UNIT
 from htfa.monitoring.uae.contracts.oil.war_pressure import BALLISTIC_LABEL, CRUISE_LABEL, PRESSURE_LABEL, UAV_LABEL, OBSERVATION_DAYS_INDICATOR, WarPressureData
 from htfa.monitoring.uae.processing.oil.war_pressure import load_war_pressure_data
 
@@ -123,7 +124,7 @@ def test_war_pressure_metrics_render_latest_month_four_cards() -> None:
         metadata={},
     )
 
-    renderer._render_war_pressure_metrics(st_obj, data)
+    renderer._render_war_pressure_metrics(st_obj, data, _sample_attacks())
 
     assert st_obj.metric.call_count == 4
     labels = [call.args[0] for call in st_obj.metric.call_args_list]
@@ -131,39 +132,23 @@ def test_war_pressure_metrics_render_latest_month_four_cards() -> None:
         "最新月弹道导弹",
         "最新月巡航导弹",
         "最新月无人机",
-        "最新月战争压力指数",
+        f"最新月{HORMUZ_ATTACKS_LABEL}",
     ]
     st_obj.caption.assert_not_called()
 
 
-def test_war_pressure_index_chart_is_a_single_index_series() -> None:
-    figure = build_war_pressure_index_figure(
-        _sample_values(),
-        "WAM / UAE official source registry",
-    )
+def _sample_attacks() -> pd.Series:
+    return pd.Series([0, pd.NA, 5], index=_sample_values().index,
+                     name=HORMUZ_ATTACKS_LABEL, dtype="Int64")
 
+
+def test_hormuz_chart_displays_integer_counts_and_leaves_missing_month_blank() -> None:
+    figure = build_hormuz_attacks_figure(_sample_attacks())
     axis = figure.axes[0]
-    assert axis.get_title() == "战争压力指数"
-    assert axis.get_ylabel() == "指数"
-    assert [label.get_text() for label in axis.get_xticklabels()] == [
-        "2月",
-        "3月",
-        "4月",
-    ]
-    assert [
-        line.get_label()
-        for line in axis.get_lines()
-        if not line.get_label().startswith("_")
-    ] == [PRESSURE_LABEL]
-    assert len(axis.get_lines()) == 1
-    labels = [
-        text
-        for text in axis.texts
-        if text.get_text() in {"0.0", "5.0", "10.0"}
-    ]
-    assert {text.get_text() for text in labels} >= {"0.0", "5.0", "10.0"}
-    assert all(text.get_position() == (0, 6) for text in labels)
-    assert all(text.get_verticalalignment() == "bottom" for text in labels)
+    assert axis.get_title() == HORMUZ_ATTACKS_LABEL
+    assert axis.get_ylabel() == HORMUZ_ATTACKS_UNIT
+    assert [bar.get_height() for bar in axis.containers[0]] == [0, 5]
+    assert {text.get_text() for text in axis.texts} >= {"0", "5"}
 
 
 def test_war_pressure_section_renders_algorithm_and_interpretation(monkeypatch) -> None:
@@ -174,7 +159,7 @@ def test_war_pressure_section_renders_algorithm_and_interpretation(monkeypatch) 
     st_obj.expander.return_value = _NullContext()
     st_obj.divider.return_value = None
     monkeypatch.setattr(renderer, "build_war_pressure_raw_figure", lambda *args: None)
-    monkeypatch.setattr(renderer, "build_war_pressure_index_figure", lambda *args: None)
+    monkeypatch.setattr(renderer, "build_hormuz_attacks_figure", lambda *args: None)
     monkeypatch.setattr(renderer, "render_pyplot_figure", lambda *args, **kwargs: None)
     monkeypatch.setattr(renderer, "render_chart_download", lambda *args, **kwargs: None)
 
@@ -185,16 +170,15 @@ def test_war_pressure_section_renders_algorithm_and_interpretation(monkeypatch) 
             values=_sample_values(),
             metadata={},
         ),
+        _sample_attacks(),
     )
 
     st_obj.expander.assert_called_once_with(
         "指标算法与解读", expanded=True, key="uae-indicator-explanation-war",
     )
     explanation = st_obj.markdown.call_args.args[0]
-    assert "9×log1p(弹道导弹数量)" in explanation
-    assert "min-max 归一化" in explanation
-    assert "不等同于实际经济损失" not in explanation
-    assert "未分类、漏报和覆盖变化" not in explanation
+    assert "霍尔木兹海峡及进出航道" in explanation
+    assert "同一事发月份只计一次" in explanation
 
 
 def test_oil_panel_places_war_pressure_before_revenue(monkeypatch) -> None:
@@ -208,6 +192,7 @@ def test_oil_panel_places_war_pressure_before_revenue(monkeypatch) -> None:
         lambda *args: SimpleNamespace(prices=pd.DataFrame(), production=pd.Series()),
     )
     monkeypatch.setattr(renderer, "_render_oil_metrics", lambda *args: None)
+    monkeypatch.setattr(renderer, "load_hormuz_attacks", lambda *args: _sample_attacks())
     monkeypatch.setattr(
         renderer,
         "load_war_pressure_data",

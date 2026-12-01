@@ -23,7 +23,7 @@ from htfa.monitoring.uae.ui.oil.charts import (
     build_oil_production_figure,
     build_oil_revenue_only_figure,
     build_oil_rig_count_figure,
-    build_war_pressure_index_figure,
+    build_hormuz_attacks_figure,
     build_war_pressure_raw_figure,
 )
 from htfa.monitoring.uae.contracts.oil.data import (
@@ -44,27 +44,30 @@ from htfa.monitoring.uae.contracts.oil.revenue import (
     YTD_YOY_COLUMN,
 )
 from htfa.monitoring.uae.processing.oil.revenue import estimate_monthly_oil_revenue
+from htfa.monitoring.uae.contracts.oil.hormuz_attacks import (
+    HORMUZ_ATTACKS_LABEL,
+    HORMUZ_ATTACKS_SOURCE,
+)
 from htfa.monitoring.uae.contracts.oil.war_pressure import (
     BALLISTIC_LABEL,
     CRUISE_LABEL,
-    PRESSURE_LABEL,
     RAW_LABELS,
     UAV_LABEL,
     WarPressureData,
 )
-from htfa.monitoring.uae.processing.oil.war_pressure import load_war_pressure_data
+from htfa.monitoring.uae.processing.oil.war_pressure import load_hormuz_attacks, load_war_pressure_data
 from htfa.monitoring.uae.processing.sources import translate_source_text
-from htfa.monitoring.uae.processing.metrics import (
-    format_count_value,
-    format_scaled_value,
-)
+from htfa.monitoring.uae.processing.metrics import format_count_value
 from htfa.ui_shared.chart_legend import render_pyplot_figure
 from htfa.monitoring.uae.processing.oil.renderer import _latest_change
 from htfa.monitoring.uae.processing.oil.renderer import _complete_war_pressure_values
 from htfa.monitoring.uae.processing.oil.renderer import _monthly_mean_series
 
 OIL_FISCAL_EXPLANATION = "\n- **油价**：布伦特原油现货价日度数据由美国能源信息署（EIA）发布，迪拜原油价格月度数据由国际货币基金组织初级商品价格系统发布，原始数据单位均为美元/桶。\n- **原油产量**：由欧佩克月度石油市场报告（MOMR）发布，单位为桶/天，反映原油生产规模。\n- **活跃钻机数**：由贝克休斯发布；原始数据按月份、地区及陆上/海上拆分，汇总为阿联酋月度活跃钻机数（台），反映石油勘探开发活动。\n- **月度石油收入（估算）**：由布伦特原油现货价与欧佩克月度石油市场报告的阿联酋原油产量计算，价格按自然月取月均值后按`价格 × 产量 × 当月天数 ÷ 1亿` 计算（亿美元）。\n".strip()
-WAR_PRESSURE_EXPLANATION = "\n- **原始数据**：原始数据为日度弹道导弹、巡航导弹和无人机数量；月度武器数量为各日数量按月求和，反映公开登记的袭击活动。\n- **战争压力指数**：原始数据为上述日度数量；按 `9×log1p(弹道导弹数量)+3×log1p(巡航导弹数量)+log1p(无人机数量)` 加权后按月求和，\n  再在战争观测窗口内做 min-max 归一化 `100×(当月值−最小值)÷(最大值−最小值)`。\n  `log1p(x)=ln(1+x)` 用于压缩极端值；指数越高表示登记袭击强度相对越高，最高月为100、最低月为0。\n".strip()
+WAR_PRESSURE_EXPLANATION = """
+- **袭击手段**：弹道导弹、巡航导弹和无人机的日度数量按月汇总。
+- **船舶遇袭数**：根据公开新闻和海事通报，统计在霍尔木兹海峡及进出航道遭到直接袭击、可核实身份的商用船舶。同一艘船在同一事发月份只计一次。图中数字为公开可核实的最低艘数，空白表示缺少可发布数据。
+""".strip()
 
 
 @st.cache_data(show_spinner=False, max_entries=4)
@@ -137,78 +140,64 @@ def _render_revenue_metrics(st_obj: Any, revenue: pd.DataFrame) -> None:
     )
 
 
-def _render_war_pressure_metrics(st_obj: Any, data: WarPressureData) -> None:
-    """展示最新完整月份的三类武器数量与战争压力指数。"""
+def _render_war_pressure_metrics(
+    st_obj: Any, data: WarPressureData, attacks: pd.Series,
+) -> None:
     with st_obj.container(horizontal=True, horizontal_alignment="left"):
-        latest_values = (
-            _complete_war_pressure_values(data)
-            .dropna(subset=[*RAW_LABELS, PRESSURE_LABEL])
-            .sort_index()
-        )
-        if latest_values.empty:
-            st_obj.info("战争压力数据没有完整的最新月份。")
-            return
-        latest = latest_values.iloc[-1]
-        latest_date = pd.Timestamp(latest_values.index[-1])
-        source_text = "、".join(
-            dict.fromkeys(
-                (
-                    metadata.source
-                    for metadata in data.metadata.values()
-                    if metadata.source
+        latest_values = _complete_war_pressure_values(data).dropna(subset=list(RAW_LABELS))
+        if not latest_values.empty:
+            latest = latest_values.iloc[-1]
+            source = data.metadata.get(BALLISTIC_LABEL)
+            source_text = translate_source_text(source.source) if source else "公开新闻"
+            help_text = f"截至 {latest_values.index[-1]:%Y-%m}；月度_WAM；{source_text}"
+            for label, column, unit in (
+                ("最新月弹道导弹", BALLISTIC_LABEL, "枚"),
+                ("最新月巡航导弹", CRUISE_LABEL, "枚"),
+                ("最新月无人机", UAV_LABEL, "架"),
+            ):
+                st_obj.metric(
+                    label, format_count_value(float(latest[column]), unit),
+                    help=help_text, width=220,
                 )
-            )
-        )
-        help_text = f"截至 {latest_date:%Y-%m}；月度_WAM；来源：{translate_source_text(source_text)}"
-        metric_specs = (
-            ("最新月弹道导弹", latest[BALLISTIC_LABEL], "枚"),
-            ("最新月巡航导弹", latest[CRUISE_LABEL], "枚"),
-            ("最新月无人机", latest[UAV_LABEL], "架"),
-        )
-        for label, value, unit in metric_specs:
+        observed = attacks.dropna()
+        if not observed.empty:
             st_obj.metric(
-                label, format_count_value(float(value), unit), help=help_text, width=220
+                f"最新月{HORMUZ_ATTACKS_LABEL}", f"{observed.iloc[-1]:,} 艘",
+                help=f"截至 {observed.index[-1]:%Y-%m}；{HORMUZ_ATTACKS_SOURCE}", width=220,
             )
-        st_obj.metric(
-            "最新月战争压力指数",
-            format_scaled_value(float(latest[PRESSURE_LABEL]), "指数"),
-            help=f"{help_text}；原始压力为每日 9×弹道 log1p + 3×巡航 log1p + 无人机 log1p 后按月汇总，再按战争期间 min-max 归一化到 0–100（不累计）",
-            width=220,
-        )
 
 
-def _render_war_pressure_section(st_obj: Any, data: WarPressureData) -> None:
-    """在石油收入之前展示 WAM 原始数据与战争压力指数。"""
-    source_text = "、".join(
-        dict.fromkeys(
-            (metadata.source for metadata in data.metadata.values() if metadata.source)
-        )
-    )
+def _render_war_pressure_section(
+    st_obj: Any, data: WarPressureData, attacks: pd.Series,
+) -> None:
+    source_text = "?".join(dict.fromkeys(
+        data.metadata[label].source for label in RAW_LABELS
+        if label in data.metadata and data.metadata[label].source
+    ))
     values = _complete_war_pressure_values(data)
-    if values.empty:
-        st_obj.info("战争压力数据没有完整自然月，暂不绘图。")
-        return
     columns = st_obj.columns(2, gap="small")
     with columns[0]:
-        render_pyplot_figure(
-            st_obj,
-            build_war_pressure_raw_figure(values, source_text),
-            bbox_inches=None,
-            place_legend_bottom=False,
-        )
+        if values.empty:
+            st_obj.info("袭击手段暂无完整月份数据。")
+        else:
+            render_pyplot_figure(
+                st_obj, build_war_pressure_raw_figure(values, source_text),
+                bbox_inches=None, place_legend_bottom=False,
+            )
     with columns[1]:
-        render_pyplot_figure(
-            st_obj,
-            build_war_pressure_index_figure(values, source_text),
-            bbox_inches=None,
-            place_legend_bottom=False,
+        if attacks.dropna().empty:
+            st_obj.info(f"{HORMUZ_ATTACKS_LABEL}暂无数据。")
+        else:
+            render_pyplot_figure(
+                st_obj, build_hormuz_attacks_figure(attacks),
+                bbox_inches=None, place_legend_bottom=False,
+            )
+    download = pd.concat([values, attacks], axis=1).sort_index()
+    if not download.empty:
+        render_chart_download(
+            st_obj, download, title="袭击手段与霍尔木兹海峡船舶遇袭数（月度）",
+            key="analysis.uae.oil.war_pressure.download",
         )
-    render_chart_download(
-        st_obj,
-        values,
-        title="战争压力（月度_WAM）",
-        key="analysis.uae.oil.war_pressure.download",
-    )
     with st_obj.expander(
         "指标算法与解读", expanded=True, key="uae-indicator-explanation-war"
     ):
@@ -348,9 +337,10 @@ def render_oil_fiscal_panel(st_obj: Any, content: PublishedUAEData) -> dict[str,
         with st_obj.spinner("正在读取日度油价与月度原油产量..."):
             data = _load_oil_market_cached(content)
         war_pressure = load_war_pressure_data(content)
+        attacks = load_hormuz_attacks(content)
         st_obj.subheader("战争压力")
-        _render_war_pressure_metrics(st_obj, war_pressure)
-        _render_war_pressure_section(st_obj, war_pressure)
+        _render_war_pressure_metrics(st_obj, war_pressure, attacks)
+        _render_war_pressure_section(st_obj, war_pressure, attacks)
         st_obj.subheader("石油生产与收入")
         revenue = estimate_monthly_oil_revenue(data.prices, data.production)
         with st_obj.container(horizontal=True, horizontal_alignment="left"):

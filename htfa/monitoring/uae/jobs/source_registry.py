@@ -20,6 +20,7 @@ SOURCES = (
     "portwatch",
     "public_market",
     "wam",
+    "hormuz_attacks",
 )
 
 # Discontinued sources cannot be selected by update or workbook merge.
