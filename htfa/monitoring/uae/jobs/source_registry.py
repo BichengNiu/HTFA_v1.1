@@ -2,7 +2,9 @@
 
 SOURCES = (
     "baker_hughes",
-    "oil",
+    "oil_brent",
+    "oil_dubai",
+    "oil_opec",
     "cbuae",
     "ded",
     "dld",
@@ -47,6 +49,10 @@ def resolve_source_names(specifier: str) -> list[str]:
     names = [name.strip() for name in specifier.split(",") if name.strip()]
     if not names:
         raise ValueError("At least one UAE source is required")
+    oil_sources = ("oil_brent", "oil_dubai", "oil_opec")
+    names = list(dict.fromkeys(
+        source for name in names for source in (oil_sources if name == "oil" else (name,))
+    ))
     unknown = [name for name in names if name not in SOURCES]
     if unknown:
         raise ValueError(f"Unknown source(s): {', '.join(unknown)}")

@@ -15,7 +15,7 @@ import re
 import shutil
 import tempfile
 from calendar import monthrange
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from html.parser import HTMLParser
 from pathlib import Path
@@ -30,9 +30,11 @@ from .workbook_sheet_writer import read_indicator_metadata, write_indicator_shee
 
 RAW_DIR = DATA_DIR / "raw" / "emsteel"
 QUANTO_URL = "https://quantohq.com/assets/data/price-index.json"
+NOVEMBER_2026_QUOTE = "https://gc.mysteel.com/a/26112510/808BC27484E8922F.html"
+NOVEMBER_2026_QUOTE_BASIS = "https://construclytic.com/guides/gcc/rebar-steel-price-per-ton-uae"
 TARGET_SHEET = "月度_EMSTEEL"
 INDICATOR = "阿联酋:Emsteel钢筋月度公开报价:EXW:汇编含推算"
-SOURCE = "Quanto / SteelOrbis / SEAISI / AISU（公开报价汇编，含推算）"
+SOURCE = "Quanto / SteelOrbis / SEAISI / AISU / Mysteel（公开报价汇编，含推算）"
 START = "2024-01"
 MIN_END = "2026-10"
 SO = "https://www.steelorbis.com/steel-prices/steel-prices-market-analyses/longs-and-billet/"
@@ -238,9 +240,56 @@ def _cached(url: str, *, skip_download: bool) -> tuple[bytes, str]:
     return path.read_bytes(), filename
 
 
+def _append_reviewed_november(con, *, skip_download: bool) -> dict:
+    """Append the reviewed November EXW quote if the Quanto feed has gone away."""
+    period = date(2026, 11, 30)
+    if date.today().replace(day=1) - timedelta(days=1) != period:
+        raise ValueError("Quanto 不可用，当前完整月没有经复核的 EMSTEEL 公开报价")
+    history = con.execute(
+        "SELECT period FROM emsteel_monthly WHERE indicator = ? AND period < ? ORDER BY period",
+        [INDICATOR, period],
+    ).fetchall()
+    if [row[0].strftime("%Y-%m") for row in history] != expected_periods(MIN_END):
+        raise ValueError("EMSTEEL 库内历史不完整，拒绝追加报价")
+    raw, filename = _cached(NOVEMBER_2026_QUOTE, skip_download=skip_download)
+    text = page_text(raw.decode("utf-8"))
+    if "2026-11-25" not in text:
+        raise ValueError("Mysteel 文章发布日期与 2026 年 11 月报价不符")
+    price = _match(r"EMSTEEL\s*本月报价维持\s*([\d,]+(?:\.\d+)?)\s*迪拉姆/吨", text)
+    if not 0 < price < 20000:
+        raise ValueError("Mysteel 11 月报价超出允许范围")
+    row = dict(
+        period=period, indicator=INDICATOR, value=price, quality_flag="reported_standard_size",
+        original_value=price, original_currency="AED", fx_rate=None,
+        source_url=NOVEMBER_2026_QUOTE, source_title="Mysteel 2026-11-25 EMSTEEL 当月报价",
+        evidence_urls=json.dumps([NOVEMBER_2026_QUOTE, NOVEMBER_2026_QUOTE_BASIS]),
+        source_file=filename, source_sha256=hashlib.sha256(raw).hexdigest(),
+        note="12–32 mm 钢厂出厂挂牌价，未含增值税。保留已有公开报价口径及历史数据。",
+    )
+    with db.transaction(con):
+        db.merge_observations(con, "emsteel_monthly", [row], ("period", "indicator"))
+        _write_indicator_metadata(con)
+    return {"status": "ok", "rows": 1, "note": f"Quanto 返回 404，已核实 Mysteel 11 月报价 {price} 迪拉姆/吨"}
+
+
+def _write_indicator_metadata(con) -> None:
+    db.upsert_dictionary_rows(con, [dict(
+        indicator_name=INDICATOR, frequency="月", unit="迪拉姆/吨",
+        source=SOURCE, type="价格", industry="钢铁", updated_at=date.today(),
+    )])
+
+
 def update(con, *, force: bool = False, skip_download: bool = False) -> dict:
     """Download public evidence, validate every month, then atomically replace DB rows."""
-    raw, _ = _cached(QUANTO_URL, skip_download=skip_download)
+    from curl_cffi.requests.exceptions import HTTPError
+
+    db.ensure(con, "emsteel_monthly", DDL)
+    try:
+        raw, _ = _cached(QUANTO_URL, skip_download=skip_download)
+    except HTTPError as exc:
+        if exc.response is None or exc.response.status_code != 404:
+            raise
+        return _append_reviewed_november(con, skip_download=skip_download)
     cache = {}
 
     def loader(url):
@@ -252,16 +301,12 @@ def update(con, *, force: bool = False, skip_download: bool = False) -> dict:
     for row in rows:
         row.setdefault("source_sha256", hashlib.sha256(raw).hexdigest())
     # Reject loss of a newer previously accepted month before replacing history.
-    db.ensure(con, "emsteel_monthly", DDL)
     old_latest = con.execute("SELECT max(period) FROM emsteel_monthly").fetchone()[0]
     if old_latest and old_latest > rows[-1]["period"]:
         raise ValueError("Emsteel update would truncate accepted history")
     with db.transaction(con):
         db.replace(con, "emsteel_monthly", rows)
-        db.upsert_dictionary_rows(con, [dict(
-            indicator_name=INDICATOR, frequency="月", unit="迪拉姆/吨",
-            source=SOURCE, type="价格", industry="钢铁", updated_at=date.today(),
-        )])
+        _write_indicator_metadata(con)
     write_json_atomic(RAW_DIR / "quality_report.json", {
         "months": len(rows), "first": str(rows[0]["period"]),
         "latest": str(rows[-1]["period"]), "missing": [],

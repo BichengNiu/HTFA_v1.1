@@ -79,7 +79,7 @@ def query(url: str, **params: object) -> dict:
         options = dict(params)
         if attempt in (1, 2, 3):
             options.update(sqlFormat="standard", timeReferenceUnknownClient="true")
-        options["f"] = "pjson" if attempt in (2, 4) else "json"
+        options["f"] = "pjson" if attempt in (0, 2, 4) else "json"
         if attempt >= 4:
             options["_retry"] = uuid.uuid4().hex
         encoded = urlencode(options).encode()

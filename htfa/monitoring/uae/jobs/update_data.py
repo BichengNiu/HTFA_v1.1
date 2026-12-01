@@ -62,7 +62,7 @@ def run_sources(
 ) -> dict[str, dict]:
     """Run the named source modules and return one status record each."""
 
-    unknown = set(source_names) - set(SOURCES)
+    unknown = set(source_names) - {*SOURCES, "oil"}
     if unknown:
         raise ValueError(f"Unknown source(s): {sorted(unknown)}")
     con = db.connect()

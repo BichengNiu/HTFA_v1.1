@@ -38,7 +38,7 @@ from ._official_download import download_file, fetch_bytes  # noqa: E402
 # ---------------------------------------------------------------------------
 
 RAW_DIR = DATA_DIR / "raw" / "baker_hughes"
-BAKER_WORLDWIDE_URL = "https://rigcount.bakerhughes.com/intl-rig-count"
+BAKER_WORLDWIDE_URL = "https://bakerhughesrigcount.gcs-web.com/intl-rig-count"
 # The public rig-count endpoint accepts this compatibility user agent while
 # rejecting curl/8.0 and the shared HTFA browser header from the same client.
 BAKER_USER_AGENT = "Mozilla/5.0"

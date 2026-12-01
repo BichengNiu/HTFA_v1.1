@@ -28,7 +28,7 @@ INDUSTRY = "居民消费价格"
 DATAFLOW = "FCSA:DF_CPI(3.3.0)"
 DATA_URL = (
     "https://releaseeuaestat.fcsc.gov.ae/rest/data/"
-    "FCSA,DF_CPI/all?startPeriod=2021-01"
+    "FCSA,DF_CPI,3.3.0/all?startPeriod=2021-01"
     "&dimensionAtObservation=AllDimensions&format=csvfile"
 )
 EXPLORER_URL = "https://uaestat.fcsc.gov.ae/"

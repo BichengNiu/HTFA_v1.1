@@ -44,7 +44,7 @@ from .paths import DATA_DIR
 
 
 from . import db  # noqa: E402
-from ._official_download import write_json_atomic
+from ._official_download import fetch_bytes, write_json_atomic
 from ._excel_helpers import (  # noqa: E402
     payload_json_file,
     records_latest_first,
@@ -213,7 +213,7 @@ def _arcgis_json(service: str, params: dict) -> dict:
 
     for attempt in range(_ARCGIS_ATTEMPTS):
         parameters = dict(params) if service.startswith(HUB_DATASET_API) else {
-            "f": "pjson" if attempt % 4 == 3 else "json", **params,
+            "f": "pjson" if attempt % 4 in {0, 3} else "json", **params,
         }
         if "where" in parameters:
             parameters["cacheHint"] = "false"
@@ -264,7 +264,8 @@ def _arcgis_json(service: str, params: dict) -> dict:
         except HTTPError as exc:
             if (exc.code not in {429, 500, 502, 503, 504}
                     or attempt == _ARCGIS_ATTEMPTS - 1):
-                raise
+                raise HTTPError(service, exc.code, f"IMF ArcGIS {exc.reason} at {service}",
+                                exc.headers, None) from exc
         except (URLError, TimeoutError):
             if attempt == _ARCGIS_ATTEMPTS - 1:
                 raise
@@ -273,10 +274,21 @@ def _arcgis_json(service: str, params: dict) -> dict:
 
 
 def _arcgis_metadata(service: str) -> dict:
-    """Read and verify the official Hub catalog metadata for ``service``."""
+    """Read and verify the official metadata for the registered IMF layer."""
     item_id = HUB_DATASETS[service]
     url = HUB_DATASET_API + item_id + "_0"
-    payload = _arcgis_json(url, {})
+    try:
+        payload = _arcgis_json(url, {})
+    except HTTPError as exc:
+        if exc.code != 404:
+            raise
+        # The Hub entry can disappear while its first-party layer is available.
+        layer = json.loads(fetch_bytes(f"{service}?f=pjson", browser_transport=True, timeout=_ARCGIS_TIMEOUT))
+        vintage = layer.get("editingInfo", {}).get("dataLastEditDate")
+        if (layer.get("id") != 0 or layer.get("serviceItemId") != item_id
+                or type(vintage) is not int or vintage <= 0):
+            raise ValueError(f"IMF ArcGIS layer identity or version is invalid: {service}") from exc
+        return {**layer, "metadata_url": service, "catalog_composed_at": None}
     data = payload.get("data", {})
     attrs = data.get("attributes", {})
     layer = attrs.get("layer", {})

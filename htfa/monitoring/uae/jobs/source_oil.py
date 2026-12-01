@@ -41,7 +41,7 @@ IMF_DUBAI_API_URL = (
     "https://api.imf.org/external/sdmx/2.1/data/"
     "IMF.RES,PCPS/G001.POILDUB.USD.M?startPeriod=1992-01"
 )
-OPEC_MOMR_HOME_URL = "https://publications.opec.org/momr/"
+OPEC_MOMR_HOME_URL = "https://publications.opec.org/momr"
 OPEC_PRODUCTION_TABLE = "opec_crude_production_monthly"
 EIA_PRICE_TABLE = "eia_brent_spot_daily"
 DUBAI_PRICE_TABLE = "imf_dubai_crude_monthly"
@@ -567,24 +567,8 @@ def _dictionary_rows() -> list[dict[str, object]]:
     ]
 
 
-def _download_inputs(*, force: bool) -> str:
-    notes: list[str] = [_download_brent_api()]
-    downloads = (
-        (EIA_BRENT_XLS_URL, PRICE_RAW_PATH, EIA_BRENT_XLS_URL),
-        (IMF_DUBAI_API_URL, DUBAI_RAW_PATH, IMF_DUBAI_API_URL),
-    )
-    for url, target, referer in downloads:
-        status = download_file(
-            url,
-            target,
-            # Both endpoints revise the latest observation behind a
-            # stable URL; normal online runs must check them every time.
-            force=True,
-            min_bytes=256,
-            referer=referer,
-        )
-        notes.append(f"{target.name}:{status}")
-
+def _download_opec(*, force: bool, existing_latest: date | None) -> str:
+    notes = []
     download_file(
         OPEC_MOMR_HOME_URL,
         OPEC_HOME_RAW_PATH,
@@ -605,6 +589,10 @@ def _download_inputs(*, force: bool) -> str:
         browser_transport=True,
     )
     notes.append(f"{OPEC_RAW_PATH.name}:{current_status}")
+
+    current = parse_opec_latest_production(OPEC_RAW_PATH.read_bytes())
+    if not force and existing_latest and current[0].period <= existing_latest <= current[-1].period:
+        return "；".join(notes)
 
     archive_links = discover_opec_archive_links(momr_home)[:36]
     for release_date, archive_url in archive_links:
@@ -634,19 +622,46 @@ def _download_inputs(*, force: bool) -> str:
     return "；".join(notes)
 
 
-def update(con, *, force: bool = False, skip_download: bool = False) -> dict[str, object]:
-    """抓取并把 OPEC、Brent、迪拜原油数据写入 DuckDB。"""
-
-    download_note = "" if skip_download else _download_inputs(force=force)
-    opec_paths = [
-        OPEC_RAW_PATH,
-        *sorted(
-            RAW_DIR.glob("momr_supply_*.html"),
-            key=_opec_supply_sort_key,
-            reverse=True,
-        ),
+def _prepare_opec(*, force: bool, skip_download: bool, con) -> tuple[list[dict], str]:
+    existing_latest = con.execute(f"SELECT max(period) FROM {OPEC_PRODUCTION_TABLE}").fetchone()[0]
+    note = "" if skip_download else _download_opec(force=force, existing_latest=existing_latest)
+    paths = [OPEC_RAW_PATH, *sorted(
+        RAW_DIR.glob("momr_supply_*.html"), key=_opec_supply_sort_key, reverse=True,
+    )]
+    observations = parse_opec_production_reports(paths)
+    if existing_latest and observations[-1].period < existing_latest:
+        raise ValueError(f"OPEC 月报早于现有数据 {existing_latest}")
+    if existing_latest and observations[-1].period > existing_latest:
+        incoming = {item.period for item in observations}
+        cursor = existing_latest
+        latest = observations[-1].period
+        while cursor < latest:
+            next_month = cursor.replace(day=1) + pd.offsets.MonthEnd(2)
+            cursor = next_month.date()
+            if cursor not in incoming:
+                raise ValueError(f"OPEC 月报缺少 {cursor:%Y-%m}，拒绝跳过缺期")
+    rows = [
+        {
+            "period": item.period,
+            "production_bpd": item.production_bpd,
+            "source_period": item.source_period,
+            "source_file": item.source_file or OPEC_RAW_PATH.name,
+        }
+        for item in observations
     ]
-    production = parse_opec_production_reports(opec_paths)
+    return rows, f"OPEC {len(rows)} 月；{note}"
+
+
+def _prepare_brent(*, force: bool, skip_download: bool, con) -> tuple[list[dict], str]:
+    note = ""
+    if not skip_download:
+        note = _download_brent_api()
+        status = download_file(
+            EIA_BRENT_XLS_URL, PRICE_RAW_PATH, force=True, min_bytes=256,
+            referer=EIA_BRENT_XLS_URL,
+        )
+        note += f"；{PRICE_RAW_PATH.name}:{status}"
+
     api_path = _brent_api_raw_path()
     if not skip_download and not api_path.is_file():
         raise FileNotFoundError(api_path)
@@ -659,22 +674,7 @@ def update(con, *, force: bool = False, skip_download: bool = False) -> dict[str
         row[0] for row in con.execute(f"SELECT period FROM {EIA_PRICE_TABLE}").fetchall()
     }
     _require_brent_coverage(stored_dates, prices)
-    dubai_prices = parse_imf_dubai_xml(DUBAI_RAW_PATH.read_bytes())
-    if not production or not prices or not dubai_prices:
-        raise ValueError(
-            "OPEC 产量、Brent 价格和迪拜原油价格都必须解析出观测值，拒绝写入空表"
-        )
-
-    production_rows = [
-        {
-            "period": item.period,
-            "production_bpd": item.production_bpd,
-            "source_period": item.source_period,
-            "source_file": item.source_file or OPEC_RAW_PATH.name,
-        }
-        for item in production
-    ]
-    price_rows = [
+    rows = [
         {
             "period": item.period,
             "price_usd_bbl": item.price_usd_bbl,
@@ -682,136 +682,122 @@ def update(con, *, force: bool = False, skip_download: bool = False) -> dict[str
         }
         for item in prices
     ]
-    dubai_price_rows = [
-        {
-            "period": item.period,
-            "price_usd_bbl": item.price_usd_bbl,
-            "source_file": DUBAI_RAW_PATH.name,
-        }
-        for item in dubai_prices
-    ]
-    with transaction(con):
-        db.replace(con, OPEC_PRODUCTION_TABLE, production_rows)
-        db.replace(con, EIA_PRICE_TABLE, price_rows)
-        db.replace(con, DUBAI_PRICE_TABLE, dubai_price_rows)
-        db.upsert_dictionary_rows(con, _dictionary_rows())
+    return rows, (
+        f"Brent {len(rows)} 日；EIA API 补足 XLS 缺失日期 {len(api_only)} 条；"
+        f"同日差异 {price_conflicts} 条按原 XLS 口径保留；{note}"
+    )
 
-    note = (
-        f"产量 {len(production)} 月（{production[0].source_period} 至 "
-        f"{production[-1].source_period}）；Brent 价格 {len(prices)} 日（"
-        f"{prices[0].period} 至 {prices[-1].period}）；迪拜原油 {len(dubai_prices)} 月（"
-        f"{dubai_prices[0].period} 至 {dubai_prices[-1].period}）"
-    )
-    if download_note:
-        note += f"；{download_note}"
-    note += (
-        f"；EIA API 补足 XLS 缺失日期 {len(api_only)} 条；"
-        f"同日差异 {price_conflicts} 条按原 XLS 口径保留"
-    )
+
+def _prepare_dubai(*, force: bool, skip_download: bool, con) -> tuple[list[dict], str]:
+    note = ""
+    if not skip_download:
+        status = download_file(
+            IMF_DUBAI_API_URL, DUBAI_RAW_PATH, force=True, min_bytes=256,
+            referer=IMF_DUBAI_API_URL,
+        )
+        note = f"{DUBAI_RAW_PATH.name}:{status}"
+    rows = [
+        {"period": item.period, "price_usd_bbl": item.price_usd_bbl,
+         "source_file": DUBAI_RAW_PATH.name}
+        for item in parse_imf_dubai_xml(DUBAI_RAW_PATH.read_bytes())
+    ]
+    return rows, f"迪拜原油 {len(rows)} 月；{note}"
+
+
+@dataclass(frozen=True)
+class OilSeries:
+    table: str
+    value_column: str
+    sheet: str
+    title: str
+    indicator: str
+    frequency: str
+    unit: str
+    source: str
+
+
+_SERIES = {
+    "opec": OilSeries(OPEC_PRODUCTION_TABLE, "production_bpd", PRODUCTION_SHEET,
+                      "阿联酋原油产量（OPEC MOMR）", PRODUCTION_INDICATOR,
+                      "月度", "桶/天", PRODUCTION_SOURCE),
+    "brent": OilSeries(EIA_PRICE_TABLE, "price_usd_bbl", PRICE_SHEET,
+                       "Brent 原油现货价（EIA）", PRICE_INDICATOR,
+                       "日度", "美元/桶", PRICE_SOURCE),
+    "dubai": OilSeries(DUBAI_PRICE_TABLE, "price_usd_bbl", DUBAI_PRICE_SHEET,
+                       "迪拜原油月度均价（IMF PCPS）", DUBAI_PRICE_INDICATOR,
+                       "月度", "美元/桶", DUBAI_PRICE_SOURCE),
+}
+
+
+def update_series(
+    con, *, components: tuple[str, ...], force: bool = False, skip_download: bool = False,
+) -> dict[str, object]:
+    """Download and write only the selected independent oil series."""
+    prepare = {"opec": _prepare_opec, "brent": _prepare_brent, "dubai": _prepare_dubai}
+    batches = []
+    for component in components:
+        series = _SERIES[component]
+        rows, note = prepare[component](con=con, force=force, skip_download=skip_download)
+        if not rows:
+            raise ValueError(f"{series.indicator} 没有有效观测")
+        batches.append((series, rows, f"{note.rstrip('；')}；截至 {rows[-1]['period']}"))
+
+    names = {series.indicator for series, _, _ in batches}
+    with transaction(con):
+        for series, rows, _ in batches:
+            if series.table == OPEC_PRODUCTION_TABLE:
+                db.merge_observations(con, series.table, rows, ("period",),
+                                      value_column=series.value_column)
+            else:
+                db.replace(con, series.table, rows)
+        db.upsert_dictionary_rows(con, [
+            row for row in _dictionary_rows() if row["indicator_name"] in names
+        ])
     return {
         "status": "ok",
-        "rows": len(production) + len(prices) + len(dubai_prices),
-        "note": note,
+        "rows": sum(len(rows) for _, rows, _ in batches),
+        "note": "；".join(note for _, _, note in batches),
     }
 
 
-def _metadata(*, frequency: str, unit: str, source: str) -> dict[str, str]:
+def update(con, *, force: bool = False, skip_download: bool = False) -> dict[str, object]:
+    """Retain the combined entry point for callers requesting all oil series."""
+    return update_series(con, components=tuple(_SERIES), force=force,
+                         skip_download=skip_download)
+
+
+def merge_series(workbook_path: Path, *, components: tuple[str, ...]) -> dict[str, object]:
+    """Build selected sheets from DuckDB without requiring unrelated series."""
+    specs = []
+    with db.connect(read_only=True) as con:
+        for component in components:
+            series = _SERIES[component]
+            rows = con.execute(
+                f"SELECT period, {series.value_column} FROM {series.table} ORDER BY period"
+            ).fetchall()
+            if not rows:
+                raise ValueError(f"{series.indicator} 没有可发布的观测")
+            specs.append({
+                "name": series.sheet,
+                "title": series.title,
+                "indicators": [series.indicator],
+                "metadata": {series.indicator: {
+                    "frequency": series.frequency, "unit": series.unit, "source": series.source,
+                }},
+                "rows": [(period, {series.indicator: value}) for period, value in rows],
+            })
+
+    counts = write_indicator_sheets(Path(workbook_path), specs)
     return {
-        "frequency": frequency,
-        "unit": unit,
-        "source": source,
+        "status": "ok",
+        "rows": sum(counts.values()),
+        "note": "已重建 " + "、".join(f"{name} {count} 行" for name, count in counts.items()),
     }
 
 
 def merge(workbook_path: Path) -> dict[str, object]:
-    """从 DuckDB 长表重建油价与产量工作表。"""
-
-    if not Path(workbook_path).is_file():
-        raise FileNotFoundError(f"Destination workbook not found: {workbook_path}")
-    con = db.connect(read_only=True)
-    try:
-        production_rows = con.execute(
-            f"SELECT period, production_bpd FROM {OPEC_PRODUCTION_TABLE} ORDER BY period"
-        ).fetchall()
-        price_rows = con.execute(
-            f"SELECT period, price_usd_bbl FROM {EIA_PRICE_TABLE} ORDER BY period"
-        ).fetchall()
-        dubai_rows = con.execute(
-            f"SELECT period, price_usd_bbl FROM {DUBAI_PRICE_TABLE} ORDER BY period"
-        ).fetchall()
-    finally:
-        con.close()
-    if not production_rows or not price_rows or not dubai_rows:
-        raise ValueError(
-            "OPEC 产量、Brent 价格和迪拜原油价格长表都必须有观测值，无法合并"
-        )
-
-    sheet_specs = [
-        {
-            "name": PRODUCTION_SHEET,
-            "title": "阿联酋原油产量（OPEC MOMR）",
-            "indicators": [PRODUCTION_INDICATOR],
-            "metadata": {
-                PRODUCTION_INDICATOR: _metadata(
-                    frequency="月度",
-                    unit="桶/天",
-                    source=PRODUCTION_SOURCE,
-                )
-            },
-            "rows": [
-                (period, {PRODUCTION_INDICATOR: value})
-                for period, value in production_rows
-            ],
-        },
-        {
-            "name": PRICE_SHEET,
-            "title": "Brent 原油现货价（EIA）",
-            "indicators": [PRICE_INDICATOR],
-            "metadata": {
-                PRICE_INDICATOR: _metadata(
-                    frequency="日度",
-                    unit="美元/桶",
-                    source=PRICE_SOURCE,
-                )
-            },
-            "rows": [
-                (period, {PRICE_INDICATOR: value})
-                for period, value in price_rows
-            ],
-        },
-    ]
-    sheet_specs.append(
-        {
-            "name": DUBAI_PRICE_SHEET,
-            "title": "迪拜原油月度均价（IMF PCPS）",
-            "indicators": [DUBAI_PRICE_INDICATOR],
-            "metadata": {
-                DUBAI_PRICE_INDICATOR: _metadata(
-                    frequency="月度",
-                    unit="美元/桶",
-                    source=DUBAI_PRICE_SOURCE,
-                )
-            },
-            "rows": [
-                (period, {DUBAI_PRICE_INDICATOR: value})
-                for period, value in dubai_rows
-            ],
-        }
-    )
-
-    counts = write_indicator_sheets(
-        Path(workbook_path),
-        sheet_specs,
-    )
-    return {
-        "status": "ok",
-        "rows": sum(counts.values()),
-        "note": (
-            f"已重建 {PRODUCTION_SHEET} {counts[PRODUCTION_SHEET]} 行、"
-            f"{PRICE_SHEET} {counts[PRICE_SHEET]} 行、"
-            f"{DUBAI_PRICE_SHEET} {counts[DUBAI_PRICE_SHEET]} 行"
-        ),
-    }
+    """Retain the combined workbook entry point."""
+    return merge_series(workbook_path, components=tuple(_SERIES))
 
 
 __all__ = [

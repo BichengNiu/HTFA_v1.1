@@ -3,6 +3,7 @@
 from datetime import date
 from io import BytesIO
 import json
+from urllib.error import HTTPError
 import csv
 from urllib.parse import parse_qs, urlsplit
 
@@ -36,11 +37,11 @@ def test_official_transient_error_retries_the_same_query(monkeypatch):
     monkeypatch.setattr(source.time, "sleep", lambda _: None)
     assert source._arcgis_json("https://example.com/query", {"where": "portid='port5'"}) == {"count": 2853}
     queries = [parse_qs(urlsplit(url).query) for url in urls]
-    assert queries[0]["f"] == queries[1]["f"] == ["json"]
+    assert queries[0]["f"] == ["pjson"]
+    assert queries[1]["f"] == ["json"]
     assert queries[0]["where"] == ["portid='port5'"]
     assert queries[1]["where"] == queries[0]["where"]
     assert queries[0]["cacheHint"] == queries[1]["cacheHint"] == ["false"]
-    assert urls[0] == urls[1]
 
 
 def test_object_id_batches_use_post_to_avoid_url_length_limit(monkeypatch):
@@ -101,6 +102,29 @@ def test_hub_json_does_not_receive_feature_service_format_parameters(monkeypatch
     assert requests[0].full_url == url
 
 
+@pytest.mark.parametrize("item_matches", [True, False])
+def test_missing_hub_entry_uses_only_the_registered_official_layer(monkeypatch, item_matches):
+    service = source.PORTS_SERVICE
+    item = source.HUB_DATASETS[service]
+
+    def missing(url, params):
+        assert url.startswith(source.HUB_DATASET_API)
+        raise HTTPError(url, 404, "missing", None, None)
+
+    def fetch(url, **kwargs):
+        assert url == f"{service}?f=pjson"
+        return json.dumps({"id": 0, "serviceItemId": item if item_matches else "unrelated",
+                           "editingInfo": {"dataLastEditDate": 1795518962349}}).encode()
+
+    monkeypatch.setattr(source, "_arcgis_json", missing)
+    monkeypatch.setattr(source, "fetch_bytes", fetch)
+    if item_matches:
+        assert source._arcgis_metadata(service)["metadata_url"] == service
+    else:
+        with pytest.raises(ValueError, match="identity"):
+            source._arcgis_metadata(service)
+
+
 @pytest.mark.parametrize("fault", [None, "owner", "url", "layer"])
 def test_hub_metadata_verifies_publisher_service_and_layer(monkeypatch, fault):
     calls = []
@@ -141,7 +165,7 @@ def test_official_errors_have_bounded_retries_and_reject_authentication(
     with pytest.raises(RuntimeError, match=message):
         source._arcgis_json("https://example.com/query", {})
     assert len(calls) == expected_attempts
-    assert len(set(calls)) <= 2
+    assert len(set(calls)) <= 3
 
 
 def test_monthly_aggregation_ignores_partial_latest_month() -> None:

@@ -7,6 +7,8 @@ from datetime import date
 from decimal import Decimal
 
 import pytest
+from types import SimpleNamespace
+from curl_cffi.requests.exceptions import HTTPError
 from openpyxl import Workbook, load_workbook
 
 from htfa.monitoring.uae.jobs import db, source_emsteel as source
@@ -103,6 +105,34 @@ def test_gap_derivations_keep_original_currency_and_basis():
 
 def test_html_ignores_script_prices():
     assert source.page_text("<script>AED 123/t</script><p>AED 456/t</p>") == "AED 456/t"
+
+
+def test_quanto_404_appends_reviewed_november_without_replacing_history(tmp_path, monkeypatch):
+    class December(date):
+        @classmethod
+        def today(cls):
+            return date(2026, 12, 1)
+
+    monkeypatch.setattr(source, "date", December)
+    monkeypatch.setattr(source, "RAW_DIR", tmp_path)
+    original = json.dumps(payload()).encode()
+    monkeypatch.setattr(source, "_cached", lambda *a, **k: (original, "quanto.json"))
+    with db.connect(":memory:") as con:
+        db.init_schema(con)
+        source.update(con)
+
+        def download(url, **kwargs):
+            if url == source.QUANTO_URL:
+                raise HTTPError("Not Found", response=SimpleNamespace(status_code=404))
+            assert url == source.NOVEMBER_2026_QUOTE
+            return "<p>2026-11-25 EMSTEEL本月报价维持2,921迪拉姆/吨</p>".encode(), "mysteel.html"
+
+        monkeypatch.setattr(source, "_cached", download)
+        assert source.update(con)["rows"] == 1
+        assert con.execute("SELECT count(*) FROM emsteel_monthly").fetchone()[0] == 35
+        assert con.execute("SELECT value, quality_flag FROM emsteel_monthly ORDER BY period DESC LIMIT 1").fetchone() == (
+            Decimal("2921"), "reported_standard_size",
+        )
 
 
 def test_update_failure_preserves_history(tmp_path, monkeypatch):

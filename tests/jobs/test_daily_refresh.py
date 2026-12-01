@@ -133,7 +133,9 @@ def test_daily_failed_source_rolls_back_pair_and_finalization_is_atomic(tmp_path
 
 
 def test_daily_scope_contains_live_energy_worker_and_no_annual_quarterly_jobs():
-    assert {"public_market", "cbuae", "portwatch", "oil"} <= set(daily_refresh.HIGH_FREQUENCY_SOURCES)
+    assert {"public_market", "cbuae", "portwatch", "oil_brent", "oil_dubai", "oil_opec"} <= set(
+        daily_refresh.HIGH_FREQUENCY_SOURCES
+    )
     assert not {"energy_supply", "fcsc_annual", "fcsc_gdp", "gfs", "salik"} & set(daily_refresh.HIGH_FREQUENCY_SOURCES)
 
 

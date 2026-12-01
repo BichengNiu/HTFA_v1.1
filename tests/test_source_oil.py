@@ -3,15 +3,59 @@
 from __future__ import annotations
 
 import json
+from datetime import date
 from io import BytesIO
+from urllib.error import HTTPError
 
 import pandas as pd
 import pytest
 from openpyxl import load_workbook
 
-from htfa.monitoring.uae.jobs import db, source_oil, publish_report
+from htfa.monitoring.uae.jobs import db, source_oil, source_oil_brent, source_oil_opec, publish_report
+from htfa.monitoring.uae.jobs.source_registry import resolve_source_names
 from htfa.monitoring.uae.data.database import published_source
 from htfa.monitoring.uae.processing.oil.data import load_oil_market_data
+
+
+def test_brent_can_publish_without_opec(tmp_path, monkeypatch):
+    assert resolve_source_names("oil,oil_brent") == ["oil_brent", "oil_dubai", "oil_opec"]
+    price_path = tmp_path / "brent.xlsx"
+    monkeypatch.setattr(source_oil, "PRICE_RAW_PATH", price_path)
+
+    def download(url, destination, **kwargs):
+        if url == source_oil.OPEC_MOMR_HOME_URL:
+            raise HTTPError(url, 403, "forbidden", None, None)
+        assert url == source_oil.EIA_BRENT_XLS_URL
+        destination.write_bytes(_price_payload())
+        return "downloaded"
+
+    def download_api():
+        source_oil._brent_api_raw_path().write_text(json.dumps({"response": {
+            "frequency": "daily", "total": 1, "data": [
+                {"period": "2026-01-02", "series": "RBRTE", "value": 70.5, "units": "$/BBL"},
+            ],
+        }}), encoding="utf-8")
+        return "downloaded/API"
+
+    monkeypatch.setattr(source_oil, "download_file", download)
+    monkeypatch.setattr(source_oil, "_download_brent_api", download_api)
+    database = tmp_path / "test.duckdb"
+    workbook = tmp_path / "test.xlsx"
+    monkeypatch.setattr(db, "DB_PATH", database)
+    pd.DataFrame({"untouched": [1]}).to_excel(workbook, sheet_name="existing", index=False)
+    with db.connect(database) as con:
+        db.init_schema(con)
+        with pytest.raises(HTTPError, match="403"):
+            source_oil_opec.update(con)
+        assert source_oil_brent.update(con)["rows"] == 2
+        assert con.execute("SELECT max(period) FROM eia_brent_spot_daily").fetchone()[0] == date(2026, 1, 5)
+
+    assert source_oil_brent.merge(workbook)["rows"] == 2
+    book = load_workbook(workbook, read_only=True)
+    try:
+        assert book.sheetnames == ["existing", source_oil.PRICE_SHEET]
+    finally:
+        book.close()
 
 
 def _price_payload() -> bytes:
