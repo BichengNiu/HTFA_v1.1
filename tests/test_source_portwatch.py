@@ -44,6 +44,21 @@ def test_official_transient_error_retries_the_same_query(monkeypatch):
     assert queries[0]["cacheHint"] == queries[1]["cacheHint"] == ["false"]
 
 
+def test_official_rate_limit_honors_the_retry_interval(monkeypatch):
+    class Response(BytesIO):
+        status = 200
+
+    replies = iter([
+        b'{"error":{"code":429,"message":"Too many requests.","details":["Retry after 60 sec."]}}',
+        b'{"count":405}',
+    ])
+    delays = []
+    monkeypatch.setattr(source.urllib.request, "urlopen", lambda *a, **k: Response(next(replies)))
+    monkeypatch.setattr(source.time, "sleep", delays.append)
+    assert source._arcgis_json("https://example.com/query", {"returnCountOnly": "true"}) == {"count": 405}
+    assert delays == [60]
+
+
 def test_object_id_batches_use_post_to_avoid_url_length_limit(monkeypatch):
     class Response(BytesIO):
         status = 200
@@ -144,6 +159,38 @@ def test_hub_metadata_verifies_publisher_service_and_layer(monkeypatch, fault):
         with pytest.raises(ValueError, match="identity or source version"):
             source._arcgis_metadata(source.PORTS_SERVICE)
     assert calls == [(source.HUB_DATASET_API + source.HUB_DATASETS[source.PORTS_SERVICE] + "_0", {})]
+
+
+def test_hub_statistics_failure_can_use_verified_live_layer(monkeypatch):
+    service = source.PORTS_SERVICE
+    item = source.HUB_DATASETS[service]
+    payload = _hub_payload(service, {})
+    payload["data"]["attributes"]["errors"] = [{"statusCode": 400, "message": "Invalid URL"}]
+    monkeypatch.setattr(source, "_arcgis_json", lambda *_: payload)
+
+    def fetch(url, **kwargs):
+        assert url == f"{service}?f=pjson"
+        return json.dumps({"id": 0, "serviceItemId": item,
+                           "editingInfo": {"dataLastEditDate": 200}}).encode()
+
+    monkeypatch.setattr(source, "fetch_bytes", fetch)
+    metadata = source._arcgis_metadata(service)
+    assert metadata["metadata_url"] == service
+    assert metadata["editingInfo"]["dataLastEditDate"] == 200
+
+
+def test_official_csv_with_utf8_bom_uses_the_normal_schema(tmp_path):
+    path = tmp_path / "export.csv"
+    with path.open("w", encoding="utf-8-sig", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(source.CHOKEPOINT_REQUIRED_COLUMNS)
+        writer.writerow(["2026/11/29", "chokepoint6", "Strait of Hormuz"] +
+                        ["1"] * len(source.CHOKEPOINT_VALUE_COLUMNS))
+    rows = source.parse_portwatch_csv(
+        path, source.CHOKEPOINT_REQUIRED_COLUMNS, source.CHOKEPOINT_VALUE_COLUMNS,
+    )
+    assert rows[0]["date"] == date(2026, 11, 29)
+    assert rows[0]["n_total"] == 1
 
 
 @pytest.mark.parametrize("code,message,expected_attempts", [

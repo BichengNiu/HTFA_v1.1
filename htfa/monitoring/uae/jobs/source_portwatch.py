@@ -212,6 +212,7 @@ def _arcgis_json(service: str, params: dict) -> dict:
     """Read public IMF ``service`` JSON with the supplied query ``params``."""
 
     for attempt in range(_ARCGIS_ATTEMPTS):
+        delay = min(attempt + 1, 4)
         parameters = dict(params) if service.startswith(HUB_DATASET_API) else {
             "f": "pjson" if attempt % 4 in {0, 3} else "json", **params,
         }
@@ -261,15 +262,22 @@ def _arcgis_json(service: str, params: dict) -> dict:
                     f"IMF ArcGIS query failed at {service} "
                     f"({operation}, where={params.get('where', '')!r}): {error}"
                 )
+            if error.get("code") == 429:
+                retry_after = re.search(r"retry after (\d+) sec", message, re.IGNORECASE)
+                if retry_after:
+                    delay = max(delay, int(retry_after[1]))
         except HTTPError as exc:
             if (exc.code not in {429, 500, 502, 503, 504}
                     or attempt == _ARCGIS_ATTEMPTS - 1):
                 raise HTTPError(service, exc.code, f"IMF ArcGIS {exc.reason} at {service}",
                                 exc.headers, None) from exc
+            retry_after = (exc.headers or {}).get("Retry-After", "").strip()
+            if exc.code == 429 and retry_after.isascii() and retry_after.isdigit():
+                delay = max(delay, int(retry_after))
         except (URLError, TimeoutError):
             if attempt == _ARCGIS_ATTEMPTS - 1:
                 raise
-        time.sleep(min(attempt + 1, 4))
+        time.sleep(delay)
     raise RuntimeError("IMF ArcGIS retries exhausted")
 
 
@@ -282,27 +290,33 @@ def _arcgis_metadata(service: str) -> dict:
     except HTTPError as exc:
         if exc.code != 404:
             raise
-        # The Hub entry can disappear while its first-party layer is available.
-        layer = json.loads(fetch_bytes(f"{service}?f=pjson", browser_transport=True, timeout=_ARCGIS_TIMEOUT))
-        if error := layer.get("error"):
-            raise RuntimeError(f"IMF ArcGIS layer could not be read: {service}: {error}") from exc
-        vintage = layer.get("editingInfo", {}).get("dataLastEditDate")
-        if (layer.get("id") != 0 or layer.get("serviceItemId") != item_id
-                or type(vintage) is not int or vintage <= 0):
-            raise ValueError(f"IMF ArcGIS layer identity or version is invalid: {service}") from exc
-        return {**layer, "metadata_url": service, "catalog_composed_at": None}
+        return _direct_arcgis_metadata(service, item_id)
     data = payload.get("data", {})
     attrs = data.get("attributes", {})
+    if (data.get("id") != item_id + "_0" or attrs.get("access") != "public"
+            or attrs.get("owner") != "IMF-portwatch_imf_dataviz" or attrs.get("url") != service):
+        raise ValueError("IMF ArcGIS Hub metadata identity or source version is invalid")
+    if attrs.get("errors"):
+        # Hub can fail to compose its catalog statistics while the registered
+        # feature service itself still serves rows and metadata.
+        return _direct_arcgis_metadata(service, item_id)
     layer = attrs.get("layer", {})
     vintage = layer.get("editingInfo", {}).get("dataLastEditDate")
-    if (data.get("id") != item_id + "_0" or attrs.get("errors")
-            or attrs.get("access") != "public"
-            or attrs.get("owner") != "IMF-portwatch_imf_dataviz"
-            or attrs.get("url") != service
-            or layer.get("id") != 0 or layer.get("serviceItemId") != item_id
+    if (layer.get("id") != 0 or layer.get("serviceItemId") != item_id
             or type(vintage) is not int or vintage <= 0):
         raise ValueError("IMF ArcGIS Hub metadata identity or source version is invalid")
     return {**layer, "metadata_url": url, "catalog_composed_at": attrs.get("composedAt")}
+
+
+def _direct_arcgis_metadata(service: str, item_id: str) -> dict:
+    layer = json.loads(fetch_bytes(f"{service}?f=pjson", browser_transport=True, timeout=_ARCGIS_TIMEOUT))
+    if error := layer.get("error"):
+        raise RuntimeError(f"IMF ArcGIS layer could not be read: {service}: {error}")
+    vintage = layer.get("editingInfo", {}).get("dataLastEditDate")
+    if (layer.get("id") != 0 or layer.get("serviceItemId") != item_id
+            or type(vintage) is not int or vintage <= 0):
+        raise ValueError(f"IMF ArcGIS layer identity or version is invalid: {service}")
+    return {**layer, "metadata_url": service, "catalog_composed_at": None}
 
 
 def _download_arcgis_csv(
@@ -579,12 +593,12 @@ def parse_portwatch_csv(
     """解析 PortWatch CSV 为入库行字典列表。
 
     - 列名必须与 required_columns 完全一致（顺序不限），缺列即抛错；
-    - date 容忍 "YYYY-MM-DD HH:MM:SS+00:00" 形式，取前 10 位；
+    - date 取日期部分，接受 ISO 日期及官方 CSV 的 YYYY/MM/DD；
     - 所有数值列为十进制整数，空值/非数即抛错（fail loud，防静默错数）；
     - string_columns 中的列按原文本镜像（strip），如 country / ISO3。
     """
 
-    with path.open("r", encoding="utf-8", newline="") as handle:
+    with path.open("r", encoding="utf-8-sig", newline="") as handle:
         reader = csv.DictReader(handle)
         if reader.fieldnames is None:
             raise ValueError(f"{path.name}: 空 CSV（无表头）")
@@ -597,7 +611,7 @@ def parse_portwatch_csv(
         for line_number, record in enumerate(reader, start=2):
             raw_date = (record["date"] or "").strip()
             try:
-                day = date.fromisoformat(raw_date[:10])
+                day = date.fromisoformat(raw_date[:10].replace("/", "-"))
             except ValueError as exc:
                 raise ValueError(
                     f"{path.name}: 第 {line_number} 行日期非法 {raw_date!r}"
