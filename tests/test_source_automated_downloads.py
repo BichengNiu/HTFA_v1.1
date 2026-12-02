@@ -36,8 +36,9 @@ def test_baker_uses_the_second_official_listing_when_the_first_is_unavailable(mo
             raise HTTPError(url, 403, "Unavailable", {}, None)
         return b'<a href="/static-files/report.xlsx">Worldwide Rig Count Report - New Report</a>'
 
-    def download(url, path, *, referer, **kwargs):
+    def download(url, path, *, referer, browser_transport, **kwargs):
         assert referer == source.BAKER_WORLDWIDE_ALTERNATE_URL
+        assert browser_transport is True
         assert url == "https://rigcount.bakerhughes.com/static-files/report.xlsx"
         return "downloaded"
 

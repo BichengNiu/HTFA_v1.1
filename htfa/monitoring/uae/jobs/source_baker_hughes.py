@@ -257,12 +257,15 @@ def _dictionary_rows() -> list[dict]:
     ]
 
 
-def _discover_latest_worldwide_report(page_url: str = BAKER_WORLDWIDE_URL) -> tuple[str, Path]:
+def _discover_latest_worldwide_report(
+    page_url: str = BAKER_WORLDWIDE_URL, *, browser_transport: bool = False,
+) -> tuple[str, Path]:
     """Discover the current international Excel report from Baker Hughes."""
 
     html = fetch_bytes(
         page_url,
         user_agent=BAKER_USER_AGENT,
+        browser_transport=browser_transport,
     ).decode("utf-8")
     for match in _BAKER_LINK_RE.finditer(html):
         href_match = _BAKER_HREF_RE.search(match.group("attrs"))
@@ -288,12 +291,19 @@ def _discover_latest_worldwide_report(page_url: str = BAKER_WORLDWIDE_URL) -> tu
 
 def _download_latest_worldwide_report() -> str:
     errors = []
-    for page_url in (BAKER_WORLDWIDE_URL, BAKER_WORLDWIDE_ALTERNATE_URL):
+    routes = (
+        (BAKER_WORLDWIDE_URL, True), (BAKER_WORLDWIDE_ALTERNATE_URL, True),
+        (BAKER_WORLDWIDE_URL, False), (BAKER_WORLDWIDE_ALTERNATE_URL, False),
+    )
+    for page_url, browser_transport in routes:
         try:
-            url, target = _discover_latest_worldwide_report(page_url)
+            url, target = _discover_latest_worldwide_report(
+                page_url, browser_transport=browser_transport,
+            )
             status = download_file(
                 url, target, force=True, min_bytes=10_000,
                 referer=page_url, user_agent=BAKER_USER_AGENT,
+                browser_transport=browser_transport,
             )
         except (OSError, RuntimeError, ValueError) as exc:
             errors.append(f"{page_url}: {exc}")
