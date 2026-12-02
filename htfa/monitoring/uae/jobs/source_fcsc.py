@@ -13,6 +13,7 @@ from calendar import monthrange
 from datetime import date, datetime
 from math import isfinite, prod
 from pathlib import Path
+from urllib.error import HTTPError
 
 from . import db
 from ._official_download import download_file
@@ -30,6 +31,9 @@ DATA_URL = (
     "https://releaseeuaestat.fcsc.gov.ae/rest/data/"
     "FCSA,DF_CPI,3.3.0/all?startPeriod=2021-01"
     "&dimensionAtObservation=AllDimensions&format=csvfile"
+)
+NATIONAL_DATA_URL = DATA_URL.replace(
+    "/all?", "/CPI_INDEX+CPI_YINFL+CPI_MINFL.INDX+PERCENT.AE.M.ALL+FNB.FCSC.?",
 )
 EXPLORER_URL = "https://uaestat.fcsc.gov.ae/"
 ACCEPT_CSV = "application/vnd.sdmx.data+csv;version=2.0.0"
@@ -60,7 +64,6 @@ _REQUIRED_COLUMNS = {
     "SOURCE_DETAIL",
     "TIME_PERIOD",
     "OBS_VALUE",
-    "BASE_YEAR",
 }
 
 
@@ -74,19 +77,29 @@ def _parse_period(value: str) -> date:
     return date(month.year, month.month, monthrange(month.year, month.month)[1])
 
 
-def parse_cpi_csv(payload: bytes | str) -> list[dict]:
-    """Validate and return national monthly CPI index rows with their base years."""
-
+def _cpi_records(payload: bytes | str):
     text = payload.decode("utf-8-sig") if isinstance(payload, bytes) else payload
     reader = csv.DictReader(io.StringIO(text))
     columns = set(reader.fieldnames or ())
-    missing = sorted(_REQUIRED_COLUMNS - columns)
+    missing = _REQUIRED_COLUMNS - columns
+    if not {"BASE_YEAR", "BASE_PERIOD"} & columns:
+        missing.add("BASE_YEAR/BASE_PERIOD")
     if missing:
-        raise ValueError(f"FCSC CPI SDMX CSV 缺少字段：{', '.join(missing)}")
+        raise ValueError(f"FCSC CPI SDMX CSV 缺少字段：{', '.join(sorted(missing))}")
+    for record in reader:
+        year, period = record.get("BASE_YEAR"), record.get("BASE_PERIOD")
+        if year and period and year != period:
+            raise ValueError("FCSC CPI 基期字段不一致")
+        record["BASE_YEAR"] = year or period
+        yield record
+
+
+def parse_cpi_csv(payload: bytes | str) -> list[dict]:
+    """Validate and return national monthly CPI index rows with their base years."""
 
     rows: list[dict] = []
     seen: set[tuple[date, str, str]] = set()
-    for record in reader:
+    for record in _cpi_records(payload):
         division = record["CPI_DIV"]
         if not (
             record["STRUCTURE_ID"] == DATAFLOW
@@ -134,15 +147,9 @@ def parse_cpi_csv(payload: bytes | str) -> list[dict]:
 def _parse_official_yoy_csv(payload: bytes | str) -> list[dict]:
     """Return published FCSC annual-change rows where the dataflow provides them."""
 
-    text = payload.decode("utf-8-sig") if isinstance(payload, bytes) else payload
-    reader = csv.DictReader(io.StringIO(text))
-    missing = sorted(_REQUIRED_COLUMNS - set(reader.fieldnames or ()))
-    if missing:
-        raise ValueError(f"FCSC CPI SDMX CSV 缺少字段：{', '.join(missing)}")
-
     rows: list[dict] = []
     seen: set[tuple[date, str]] = set()
-    for record in reader:
+    for record in _cpi_records(payload):
         division = record["CPI_DIV"]
         if not (
             record["STRUCTURE_ID"] == DATAFLOW
@@ -175,15 +182,9 @@ def _parse_official_yoy_csv(payload: bytes | str) -> list[dict]:
 def _parse_monthly_change_csv(payload: bytes | str) -> list[dict]:
     """Return the published monthly inflation rates used to fill annual gaps."""
 
-    text = payload.decode("utf-8-sig") if isinstance(payload, bytes) else payload
-    reader = csv.DictReader(io.StringIO(text))
-    missing = sorted(_REQUIRED_COLUMNS - set(reader.fieldnames or ()))
-    if missing:
-        raise ValueError(f"FCSC CPI SDMX CSV 缺少字段：{', '.join(missing)}")
-
     rows: list[dict] = []
     seen: set[tuple[date, str]] = set()
-    for record in reader:
+    for record in _cpi_records(payload):
         division = record["CPI_DIV"]
         if not (
             record["STRUCTURE_ID"] == DATAFLOW
@@ -297,15 +298,16 @@ def _download_csv() -> str:
     # GitHub-hosted requests without format=csvfile can receive an HTML challenge.
     # The endpoint is a small mutable national dataflow; always refresh it so
     # a cached raw file cannot silently hide newly released monthly values.
-    return download_file(
-        DATA_URL,
-        RAW_CSV,
-        force=True,
-        min_bytes=1024,
-        referer=EXPLORER_URL,
-        headers={"Accept": ACCEPT_CSV},
-        browser_transport=True,
-    )
+    options = {
+        "force": True, "min_bytes": 1024, "referer": EXPLORER_URL,
+        "headers": {"Accept": ACCEPT_CSV}, "browser_transport": True,
+    }
+    try:
+        return download_file(NATIONAL_DATA_URL, RAW_CSV, **options)
+    except HTTPError as exc:
+        if exc.code not in {403, 404, 422}:
+            raise
+        return download_file(DATA_URL, RAW_CSV, **options)
 
 
 def _dictionary_rows() -> list[dict]:

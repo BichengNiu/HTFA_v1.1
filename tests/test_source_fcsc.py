@@ -15,16 +15,21 @@ from htfa.monitoring.uae.jobs import db, source_fcsc
 from htfa.monitoring.uae.jobs import _official_download
 
 
-def test_online_refresh_uses_csv_export_route_and_replaces_stale_raw(monkeypatch, tmp_path):
+@pytest.mark.parametrize("base_column", [b"BASE_YEAR", b"BASE_PERIOD"])
+def test_online_refresh_uses_csv_export_route_and_replaces_stale_raw(
+    monkeypatch, tmp_path, base_column,
+):
     raw = tmp_path / "cpi.csv"
     raw.write_bytes(_csv_payload(months=60))
     monkeypatch.setattr(source_fcsc, "RAW_CSV", raw)
+    downloaded = _csv_payload(months=66).replace(b"BASE_YEAR", base_column)
 
     def official_response(url, **kwargs):
         # Reproduce the hosted-runner failure: Accept alone is insufficient.
         if parse_qs(urlsplit(url).query).get("format") != ["csvfile"]:
             raise HTTPError(url, 403, "HTML challenge", None, None)
-        return _csv_payload(months=66)
+        assert url == source_fcsc.NATIONAL_DATA_URL
+        return downloaded
 
     monkeypatch.setattr(_official_download, "fetch_bytes", official_response)
     with db.connect(":memory:") as con:
@@ -35,7 +40,23 @@ def test_online_refresh_uses_csv_export_route_and_replaces_stale_raw(monkeypatch
             108, date(2026, 6, 30),
         )
         assert {row[0] for row in con.execute("SELECT DISTINCT indicator FROM fcsc_monthly").fetchall()} == set(source_fcsc.INDICATORS.values())
-    assert raw.read_bytes() == _csv_payload(months=66)
+    assert raw.read_bytes() == downloaded
+
+
+def test_cpi_uses_full_official_export_if_national_query_is_unavailable(monkeypatch, tmp_path):
+    raw = tmp_path / "cpi.csv"
+    monkeypatch.setattr(source_fcsc, "RAW_CSV", raw)
+    calls = []
+
+    def official_response(url, **kwargs):
+        calls.append(url)
+        if url == source_fcsc.NATIONAL_DATA_URL:
+            raise HTTPError(url, 403, "Unavailable", None, None)
+        return _csv_payload(months=66)
+
+    monkeypatch.setattr(_official_download, "fetch_bytes", official_response)
+    assert source_fcsc._download_csv() == "downloaded"
+    assert calls == [source_fcsc.NATIONAL_DATA_URL, source_fcsc.DATA_URL]
 
 
 def _csv_payload(
