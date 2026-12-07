@@ -29,6 +29,7 @@ from openpyxl import load_workbook
 
 from htfa.monitoring.uae.processing.temporal import month_end_from_period
 from ._official_download import write_json_atomic
+from .refresh_policy import pmi_update_matches
 from .db import transaction
 from .paths import DATA_DIR
 
@@ -184,7 +185,7 @@ def find_latest_official_release(index_html: str) -> dict[str, str] | None:
         if not title_match:
             continue
         title = re.sub(r"<[^>]+>", "", title_match.group(1)).strip()
-        if title != "S&P Global United Arab Emirates PMI":
+        if title.casefold() not in {"s&p global united arab emirates pmi", "s&p global uae pmi"}:
             continue
         date_match = re.search(
             r'<span\s+class="releaseDate">(.*?)</span>',
@@ -371,12 +372,9 @@ def build_quality_report(
     if re_match := re.fullmatch(r"(\d{4})(\d{2})\d{2}\d*", source_update):
         source_update_period = f"{re_match.group(1)}-{re_match.group(2)}"
     official_period = metadata.get("official_reference_period")
-    update_matches = source_update_period in (None, periods[-1])
-    if source_update_period and official_period == periods[-1]:
-        # Publication/update timestamps may fall in the following month.
-        update_matches = (
-            _month_number(source_update_period) - _month_number(periods[-1])
-        ) in (0, 1)
+    update_matches = pmi_update_matches(
+        periods[-1], official_period, source_update_period, as_of
+    )
     checks = [
         {
             "name": "has_historical_data",
@@ -415,7 +413,10 @@ def build_quality_report(
             "detail": (
                 "source update date unavailable"
                 if source_update_period is None
-                else f"source update period={source_update_period}"
+                else (
+                    f"source update period={source_update_period}; "
+                    f"chart reference={periods[-1]}; official reference={official_period}"
+                )
             ),
         },
         {
@@ -619,7 +620,10 @@ def update(con, *, force: bool = False, skip_download: bool = False) -> dict:
     report = build_quality_report(observations, metadata)
     write_json_atomic(REPORT_PATH, report)
     if report["status"] != "passed":
-        failed = [item["name"] for item in report["checks"] if not item["passed"]]
+        failed = [
+            f"{item['name']} ({item['detail']})"
+            for item in report["checks"] if not item["passed"]
+        ]
         raise ValueError("UAE PMI quality checks failed: " + ", ".join(failed))
 
     rows = [

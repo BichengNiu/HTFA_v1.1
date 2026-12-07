@@ -7,9 +7,16 @@ on:
       - '.github/workflows/energy-supply.yml'
       - 'tooling/requirements/requirements-energy-collector.txt'
       - 'tooling/requirements/requirements-daily-collector.txt'
+      - 'htfa/monitoring/uae/jobs/source_pmi.py'
+      - 'htfa/monitoring/uae/jobs/source_foreign_labour.py'
+      - 'htfa/monitoring/uae/jobs/source_employment.py'
+      - 'htfa/monitoring/uae/jobs/refresh_policy.py'
+      - 'tests/test_refresh_policy.py'
   schedule:
     # 09:00 Asia/Dubai (UTC+4), once per day.
     - cron: '0 5 * * *'
+    # 17:17 Asia/Dubai: recover a missed or failed primary run.
+    - cron: '17 13 * * *'
   workflow_dispatch:
     inputs:
       bootstrap:
@@ -19,14 +26,55 @@ on:
 
 permissions:
   contents: write
+  actions: read
 
 concurrency:
   group: htfa-snapshot-writer
   cancel-in-progress: false
 
 jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      refresh: ${{ steps.check.outputs.refresh }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          EVENT_SCHEDULE: ${{ github.event.schedule }}
+        shell: python
+        run: |
+          import json, os, subprocess
+          from datetime import datetime, timedelta, timezone
+          refresh = True
+          if os.environ.get("EVENT_SCHEDULE") == "17 13 * * *":
+              uae = timezone(timedelta(hours=4))
+              today = datetime.now(uae).date()
+              base = f"repos/{os.environ['GH_REPO']}/actions"
+              def get(path):
+                  return json.loads(subprocess.check_output(["gh", "api", path], text=True))
+              try:
+                  runs = get(f"{base}/workflows/energy-supply.yml/runs?branch=main&status=success&per_page=100")
+                  for run in runs["workflow_runs"]:
+                      if str(run["id"]) == os.environ["RUN_ID"]:
+                          continue
+                      started = datetime.fromisoformat(run["run_started_at"].replace("Z", "+00:00"))
+                      if started.astimezone(uae).date() != today:
+                          continue
+                      jobs = get(f"{base}/runs/{run['id']}/jobs?per_page=100")["jobs"]
+                      if any(j["name"] == "publish" and j["conclusion"] == "success" for j in jobs):
+                          refresh = False
+                          break
+              except Exception as exc:
+                  print(f"Could not establish today's successful refresh; run backup: {exc}")
+          print(f"Refresh needed: {refresh}")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write(f"refresh={str(refresh).lower()}\n")
   publish:
-    if: github.ref == 'refs/heads/main'
+    needs: check
+    if: github.ref == 'refs/heads/main' && needs.check.outputs.refresh == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 330
     env:
@@ -47,7 +95,11 @@ jobs:
       - name: Install collection and workbook dependencies
         run: |
           python -m pip install -r tooling/requirements/requirements-daily-collector.txt
+          python -m pip install 'pytest>=8,<10'
           python -m pip check
+      - name: Regression tests before publication
+        run: |
+          python -m pytest -c tooling/pytest.ini tests/test_refresh_policy.py tests/test_source_pmi.py tests/test_source_foreign_labour.py tests/test_source_employment.py tests/jobs/test_daily_refresh.py -q
       - name: Restore validated raw download cache
         id: raw-cache
         uses: actions/cache/restore@v4

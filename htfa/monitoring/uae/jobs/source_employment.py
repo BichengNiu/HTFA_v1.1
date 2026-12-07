@@ -19,6 +19,7 @@ from curl_cffi import requests
 from .db import transaction
 from .db import replace
 from .paths import DATA_DIR
+from .refresh_policy import retry_delay
 from .workbook_sheet_writer import merge_source_sheet, pivot_indicator_rows
 
 TARGET_SHEET = "月度_工作搜索热度"
@@ -123,18 +124,36 @@ def _rows_from_timeline(payload: dict) -> list[dict[str, object]]:
 def _google_request_json(
     url: str, *, params: dict[str, str], session: requests.Session
 ) -> dict:
-    for attempt in range(3):
-        response = session.get(url, params=params, timeout=(15, 90))
-        if response.status_code != 429 or attempt == 2:
-            response.raise_for_status()
-            return _decode_google_json(response.text)
-        retry_after = response.headers.get("Retry-After", "")
-        delay = float(retry_after) if retry_after.isdigit() else 10 * (attempt + 1)
-        if delay > 60:
-            response.raise_for_status()
+    from curl_cffi.requests.exceptions import ConnectionError, Timeout
+
+    deadline = time.monotonic() + 360
+    transient = {408, 429, 500, 502, 503, 504}
+    for attempt in range(5):
+        remaining = deadline - time.monotonic()
+        timeout = max(1, min(90, remaining))
+        try:
+            response = session.get(url, params=params, timeout=(min(15, timeout), timeout))
+        except (ConnectionError, Timeout):
+            if attempt == 4:
+                raise
+            delay = retry_delay("", attempt, now=datetime.now(timezone.utc),
+                                budget_seconds=deadline - time.monotonic())
+            if delay is None:
+                raise
+        else:
+            if response.status_code not in transient or attempt == 4:
+                response.raise_for_status()
+                return _decode_google_json(response.text)
+            delay = retry_delay(response.headers.get("Retry-After", ""), attempt,
+                                now=datetime.now(timezone.utc),
+                                budget_seconds=deadline - time.monotonic())
+            if delay is None:
+                response.raise_for_status()
+                raise RuntimeError("Google Trends retry budget exhausted")
+        print(f"[employment] transient response; retry {attempt + 2}/5 in {delay:.0f}s",
+              flush=True)
         time.sleep(delay)
     raise RuntimeError("Google Trends retry loop ended unexpectedly")
-
 
 def _fetch_google_trends() -> tuple[list[dict[str, object]], str]:
     """从 Google Trends Explore 图表请求阿联酋两组词的完整时间线。"""

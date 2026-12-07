@@ -13,6 +13,7 @@ import re
 import time
 from collections import defaultdict
 from datetime import date
+from hashlib import sha256
 from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin
@@ -26,6 +27,7 @@ from htfa.monitoring.uae.processing.temporal import calendar_month_end
 from . import db
 from .db import transaction
 from .paths import DATA_DIR
+from .refresh_policy import reusable_nepal_pdf
 
 RAW_DIR = DATA_DIR / "raw" / "foreign_labour"
 
@@ -132,6 +134,8 @@ def save_download(
     destination: Path,
     expected_magic: bytes,
     refresh: bool,
+    *,
+    validator=None,
 ) -> None:
     if destination.exists() and not refresh:
         return
@@ -143,8 +147,13 @@ def save_download(
         )
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary = destination.with_suffix(destination.suffix + ".tmp")
-    temporary.write_bytes(content)
-    temporary.replace(destination)
+    try:
+        temporary.write_bytes(content)
+        if validator is not None:
+            validator(temporary)
+        temporary.replace(destination)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def strip_tags(value: str) -> str:
@@ -219,18 +228,44 @@ def discover_nepal_reports(session: requests.Session) -> list[dict[str, Any]]:
 
 
 def download_nepal(
-    session: requests.Session, refresh: bool
+    session: requests.Session, refresh: bool, *, force: bool = False,
+    previous_records=(),
 ) -> list[dict[str, Any]]:
+    """Discover all official reports daily; re-download recent or changed reports."""
     directory = RAW_DIR / "nepal"
+    previous = {(r["bs_year"], r["bs_month"]): r for r in previous_records}
+    records = discover_nepal_reports(session)
+    if not records:
+        raise RuntimeError("DoFE monthly report discovery returned no reports")
     results = []
-    for record in discover_nepal_reports(session):
+    for index, record in enumerate(records):
+        key = (record["bs_year"], record["bs_month"])
         destination = directory / (
             f"nepal_dofe_{record['bs_year']}_{record['bs_month']:02d}.pdf"
         )
-        save_download(session, record["url"], destination, b"%PDF", refresh)
+        cache_ok = reusable_nepal_pdf(destination, record, previous.get(key))
+        if cache_ok:
+            try:
+                _parse_nepal_pdf(destination)
+            except Exception:
+                cache_ok = False
+        # The latest three reports are always refreshed online, and an
+        # explicit force refresh also checks revisions at unchanged old URLs.
+        recent = index >= max(0, len(records) - 3)
+        if force or not cache_ok or (refresh and recent):
+            save_download(session, record["url"], destination, b"%PDF", True,
+                          validator=_parse_nepal_pdf)
+            retrieval = "downloaded"
+        else:
+            retrieval = "validated_historical_cache"
         results.append(
-            {**record, "path": str(destination.relative_to(DATA_DIR))}
+            {**record, "path": str(destination.relative_to(DATA_DIR)),
+             "sha256": sha256(destination.read_bytes()).hexdigest(),
+             "retrieval": retrieval}
         )
+    print(f"[foreign_labour] Nepal reports: {sum(r['retrieval'] == 'downloaded' for r in results)} "
+          f"downloaded, {sum(r['retrieval'] == 'validated_historical_cache' for r in results)} "
+          "validated historical cache", flush=True)
     return results
 
 
@@ -298,7 +333,7 @@ def download_bangladesh(
     return results
 
 
-def download_all(refresh: bool = False) -> None:
+def download_all(refresh: bool = False, *, force: bool = False) -> None:
     session = build_session()
     manifest: dict[str, Any] = {
         "downloaded_on": date.today().isoformat(),
@@ -311,7 +346,10 @@ def download_all(refresh: bool = False) -> None:
     from curl_cffi import requests as browser_requests
 
     with browser_requests.Session(impersonate="chrome") as nepal_session:
-        manifest["sources"]["nepal"] = download_nepal(nepal_session, refresh)
+        manifest["sources"]["nepal"] = download_nepal(
+            nepal_session, refresh, force=force,
+            previous_records=manifest["sources"].get("nepal", ()),
+        )
     manifest["sources"]["bangladesh"] = download_bangladesh(session, refresh)
     RAW_DIR.mkdir(parents=True, exist_ok=True)
     MANIFEST_PATH.write_text(
@@ -327,54 +365,58 @@ def numeric(value: Any) -> int:
     return int(str(value).replace(",", "").strip())
 
 
-def parse_nepal() -> dict[str, dict[str, Any]]:
-    monthly: dict[str, dict[str, Any]] = {}
+def _parse_nepal_pdf(path: Path) -> tuple[str, dict[str, Any]]:
     date_pattern = re.compile(
         r"from\s+(\d{4})-(\d{2})-(\d{2})\s+to\s+"
         r"(\d{4})-(\d{2})-(\d{2})",
         flags=re.IGNORECASE,
     )
-    for path in sorted((RAW_DIR / "nepal").glob("*.pdf")):
-        reader = PdfReader(path)
-        page_texts = [page.extract_text() or "" for page in reader.pages]
-        if not any(text.strip() for text in page_texts):
-            raise RuntimeError(f"No extractable text in DoFE PDF: {path}")
-        text = "\n".join(page_texts)
-        dates = date_pattern.search(text)
-        if not dates:
-            raise RuntimeError(f"Report date range not found: {path}")
-        end = date(*map(int, dates.groups()[3:]))
-        uae_line = next(
-            (
-                line.strip()
-                for line in text.splitlines()
-                if re.match(
-                    r"^\d+\s+UAE\s+", line.strip(), flags=re.IGNORECASE
-                )
-            ),
-            None,
-        )
-        if not uae_line:
-            raise RuntimeError(f"UAE row not found: {path}")
-        values = [int(value) for value in re.findall(r"\d+", uae_line)][1:]
-        if len(values) != 21:
-            raise RuntimeError(
-                f"Expected 21 DoFE measures in {path.name}, found {len(values)}"
+    reader = PdfReader(path)
+    page_texts = [page.extract_text() or "" for page in reader.pages]
+    if not any(text.strip() for text in page_texts):
+        raise RuntimeError(f"No extractable text in DoFE PDF: {path}")
+    text = "\n".join(page_texts)
+    dates = date_pattern.search(text)
+    if not dates:
+        raise RuntimeError(f"Report date range not found: {path}")
+    end = date(*map(int, dates.groups()[3:]))
+    uae_line = next(
+        (
+            line.strip()
+            for line in text.splitlines()
+            if re.match(
+                r"^\d+\s+UAE\s+", line.strip(), flags=re.IGNORECASE
             )
-        with_reentry = values[17]
-        without_reentry = values[20]
-        if with_reentry < without_reentry:
-            raise RuntimeError(f"Invalid DoFE re-entry totals in {path.name}")
-        key = f"{end.year}-{end.month:02d}"
+        ),
+        None,
+    )
+    if not uae_line:
+        raise RuntimeError(f"UAE row not found: {path}")
+    values = [int(value) for value in re.findall(r"\d+", uae_line)][1:]
+    if len(values) != 21:
+        raise RuntimeError(
+            f"Expected 21 DoFE measures in {path.name}, found {len(values)}"
+        )
+    with_reentry = values[17]
+    without_reentry = values[20]
+    if with_reentry < without_reentry:
+        raise RuntimeError(f"Invalid DoFE re-entry totals in {path.name}")
+    key = f"{end.year}-{end.month:02d}"
+    return key, {
+        "with_reentry": with_reentry,
+        "without_reentry": without_reentry,
+        "period_end": end.isoformat(),
+    }
+
+
+def parse_nepal() -> dict[str, dict[str, Any]]:
+    monthly: dict[str, dict[str, Any]] = {}
+    for path in sorted((RAW_DIR / "nepal").glob("*.pdf")):
+        key, values = _parse_nepal_pdf(path)
         if key in monthly:
             raise RuntimeError(f"Multiple DoFE periods assigned to {key}")
-        monthly[key] = {
-            "with_reentry": with_reentry,
-            "without_reentry": without_reentry,
-            "period_end": end.isoformat(),
-        }
+        monthly[key] = values
     return monthly
-
 
 def parse_bangladesh() -> dict[str, int]:
     monthly: dict[str, int] = {}
@@ -414,9 +456,10 @@ def update(con, *, force: bool = False, skip_download: bool = False) -> dict:
     """下载（按需）→ 解析 → 事务内入库 foreign_labour_monthly。"""
 
     if not skip_download:
-        # Monthly files and API responses may be revised behind stable names;
-        # online mode must refresh them, while skip_download stays offline.
-        download_all(refresh=True)
+        # Discover all current reports and refresh recent/changed Nepal files;
+        # --force explicitly re-downloads older files at unchanged official URLs.
+        # Bangladesh remains an online refresh of all complete months.
+        download_all(refresh=True, force=force)
     rows = build_display_rows()
     long_rows = _rows_to_long(rows)
     with transaction(con):
