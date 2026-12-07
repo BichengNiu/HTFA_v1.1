@@ -12,6 +12,7 @@
 - 停用指标以 `retired_indicators.json` 为维护名单，先入 DuckDB，再按指标名合并删除工作簿列和字典；活动与退役来源以 `source_registry.py` 为准，不从历史报告恢复来源。Cloudflare、Comtrade设备／汽车、RTA、Salik及GFS均不参与自动或手动总控更新。
 - 正式源表仅保留页面所需指标；同一原件中计算和核验所需的辅助字段仍保留。外籍劳动力只更新尼泊尔含再入境与孟加拉国许可，不请求菲律宾DMW或计算三国代理；停用采集器、派生生成器与旧解析代码均已移除，仅保留退役名单和防回流校验。年度／季度／行业分析所需数据继续保留。
 - 范围精简使用 `python -m htfa.monitoring.uae.jobs.prune_unused --publish`；先在候选中按明确退役清单修改，再对所有保留事实和报告值作双向逐值比较。常规更新的历史完整性防线不接受精简豁免。
+- 文件压缩使用 `python -m htfa.monitoring.uae.jobs.compact_database` 预检，使用 `--install` 安装已验证且更小的本地副本，或以 `--publish-release` 压缩当前正式 Release。压缩逐表双向校验全部记录、约束、索引和视图，并沿用 Release 并发校验。Excel 文件直接沿用。
 
 ## 资产归属与原件保留
 
