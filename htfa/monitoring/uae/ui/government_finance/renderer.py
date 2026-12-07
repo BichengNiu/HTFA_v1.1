@@ -280,7 +280,7 @@ def _render_business_metrics(
             )
         )
         ded = _load_ded_cached(content)
-        last_period = latest_date.to_period("M")
+        last_period = latest_complete_month(ded.values[[ENTERPRISES_DISPLAY, LICENCES_DISPLAY]]).to_period("M")
         ded_series = ded.values.loc[
             pd.PeriodIndex(ded.values.index, freq="M") <= last_period
         ]
@@ -298,8 +298,10 @@ def _render_business_metrics(
                 )
             )
         payment = _load_payment_cached(content)
-        payment_values = cumulative_to_monthly(payment.values).loc[
-            pd.PeriodIndex(payment.values.index, freq="M") <= last_period
+        payment_monthly = cumulative_to_monthly(payment.values)
+        payment_values = payment_monthly.loc[
+            pd.PeriodIndex(payment_monthly.index, freq="M") <
+            pd.Timestamp.today().to_period("M")
         ]
         for label, column, unit in (
             (
@@ -387,7 +389,7 @@ def _render_figure_with_download(
 
 def _render_charts(st_obj: Any, data: GovernmentFinanceData) -> None:
     source_text = source_text_from_metadata(data.metadata)
-    title = "政府贷款与政府控股企业贷款同比"
+    title = "国有企业信贷"
     chart_frame = calendar_yoy_download(
         data.values[[GOVERNMENT_CREDIT, GRE_CREDIT]], dict(YOY_SERIES)
     )
@@ -409,7 +411,7 @@ def _render_rates_chart(st_obj: Any, data: RatesData) -> None:
         data.values, first_month=last_month - 36, last_month=last_month
     )
     source_text = source_text_from_metadata(data.metadata)
-    title = "阿联酋与美国市场利率（隔夜、1年期）"
+    title = "利率水平"
     _render_figure_with_download(
         st_obj,
         build_rates_figure(
@@ -427,7 +429,7 @@ def _render_rates_chart(st_obj: Any, data: RatesData) -> None:
 
 def _render_foreign_inflow_chart(st_obj: Any, data: CbuaeSeriesData) -> None:
     source_text = source_text_from_metadata(data.metadata)
-    title = "外资流入同比：银行外债、外币存款与外国主体存款"
+    title = "外资流入"
     figure = build_foreign_inflow_figure(
         data.values, title=title, source_text=source_text
     )
@@ -446,7 +448,7 @@ def _render_foreign_inflow_chart(st_obj: Any, data: CbuaeSeriesData) -> None:
 
 def _render_private_credit_chart(st_obj: Any, data: CbuaeSeriesData) -> None:
     source_text = source_text_from_metadata(data.metadata)
-    title = "企业及居民信贷同比"
+    title = "企业和居民信贷"
     chart_frame = calendar_yoy_download(
         data.values, {name.removesuffix("同比"): name for name in PRIVATE_CREDIT_SERIES}
     )
@@ -463,7 +465,7 @@ def _render_private_credit_chart(st_obj: Any, data: CbuaeSeriesData) -> None:
 
 
 def _render_ded_chart(st_obj: Any, data: DedData, latest_date: pd.Timestamp) -> None:
-    last_month = latest_date.to_period("M")
+    last_month = latest_complete_month(data.values[[LICENCES_DISPLAY]]).to_period("M")
     display_values = within_month_window(
         data.values, first_month=last_month - 36, last_month=last_month
     )
@@ -543,7 +545,9 @@ def _render_customer_transfers_chart(
     st_obj: Any, data: PaymentData, latest_date: pd.Timestamp
 ) -> None:
     """渲染 FTS 客户转账当月值双轴图及其下载。"""
-    last_month = latest_date.to_period("M")
+    last_month = latest_complete_month(
+        cumulative_to_monthly(data.values[[CUSTOMER_TRANSFERS_NUMBER_DISPLAY, CUSTOMER_TRANSFERS_AMOUNT_DISPLAY]])
+    ).to_period("M")
     display_values = payment_display_values(
         data.values,
         series=(CUSTOMER_TRANSFERS_NUMBER_DISPLAY, CUSTOMER_TRANSFERS_AMOUNT_DISPLAY),
@@ -578,7 +582,9 @@ def _render_cheques_chart(
     st_obj: Any, data: PaymentData, latest_date: pd.Timestamp
 ) -> None:
     """渲染支票清算当月值双轴图及其下载。"""
-    last_month = latest_date.to_period("M")
+    last_month = latest_complete_month(
+        cumulative_to_monthly(data.values[[CHEQUES_NUMBER_DISPLAY, CHEQUES_AMOUNT_DISPLAY]])
+    ).to_period("M")
     display_values = payment_display_values(
         data.values,
         series=(CHEQUES_NUMBER_DISPLAY, CHEQUES_AMOUNT_DISPLAY),

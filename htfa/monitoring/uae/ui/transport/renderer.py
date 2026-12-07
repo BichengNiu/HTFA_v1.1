@@ -67,6 +67,8 @@ def _render_chart(
     download_values: pd.DataFrame | None = None,
     builder_kwargs: Mapping[str, Any],
 ) -> None:
+    # Use each chart's own observation coverage, not the maritime cutoff.
+    last_month = anchor_last_month(chart_values[list(download_columns)])
     source_text = "、".join(
         dict.fromkeys((data.metadata[column].source for column in download_columns))
     )
@@ -96,7 +98,9 @@ def _render_chart(
         )
     render_chart_download(
         st_obj,
-        download_frame.dropna(how="all"),
+        download_frame.loc[
+            pd.PeriodIndex(download_frame.index, freq="M") <= last_month
+        ].dropna(how="all"),
         title=title,
         key=f"analysis.uae.transport.{download_columns[0]}.download",
     )
@@ -106,7 +110,10 @@ def _render_transport_metrics(
     st_obj: Any, data: TransportData, last_month: pd.Period
 ) -> None:
     """渲染交通物流板块的海运与航空运输月度指标卡。"""
-    values = data.values.loc[pd.PeriodIndex(data.values.index, freq="M") <= last_month]
+    values = data.values.loc[
+        pd.PeriodIndex(data.values.index, freq="M") <
+        pd.Timestamp.today().to_period("M")
+    ]
 
     def _card(
         label: str,
@@ -149,7 +156,8 @@ def _render_transport_metrics(
             _card(label, values[column], unit=unit, scale=scale, source_column=column)
         )
     air_values = data.monthly_values.loc[
-        pd.PeriodIndex(data.monthly_values.index, freq="M") <= last_month
+        pd.PeriodIndex(data.monthly_values.index, freq="M") <
+        pd.Timestamp.today().to_period("M")
     ]
 
     def _sum_series(columns: tuple[str, ...], name: str) -> pd.Series:

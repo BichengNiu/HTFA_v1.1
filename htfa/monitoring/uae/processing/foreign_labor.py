@@ -29,8 +29,12 @@ def common_observations(values: pd.DataFrame) -> pd.DataFrame:
 
 def display_foreign_labor_values(values: pd.DataFrame) -> pd.DataFrame:
     """Match the oil charts' trailing three-year display window."""
-    shared = common_observations(values)
-    last_month = pd.Timestamp(shared.index[-1]).to_period("M")
+    required = [column for column, _ in SERIES_SPECS]
+    frame = values[required].dropna(how="all").sort_index()
+    if frame.empty or any(frame[column].dropna().empty for column in required):
+        raise ValueError("尼泊尔与孟加拉国缺少有效月度观测")
+    # Preserve newer observations from either country without inventing the other.
+    last_month = pd.Timestamp(frame.index[-1]).to_period("M")
     return within_month_window(
-        shared, first_month=last_month - (DISPLAY_MONTHS - 1), last_month=last_month
+        frame, first_month=last_month - (DISPLAY_MONTHS - 1), last_month=last_month
     ).rename(columns=dict(SERIES_SPECS))

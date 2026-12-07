@@ -99,7 +99,7 @@ jobs:
           python -m pip check
       - name: Regression tests before publication
         run: |
-          python -m pytest -c tooling/pytest.ini tests/test_refresh_policy.py tests/test_source_pmi.py tests/test_source_foreign_labour.py tests/test_source_employment.py tests/jobs/test_daily_refresh.py -q
+          python -m pytest -c tooling/pytest.ini tests/test_indicator_independent_periods.py tests/test_refresh_policy.py tests/test_source_pmi.py tests/test_source_foreign_labour.py tests/test_source_employment.py tests/jobs/test_daily_refresh.py -q
       - name: Restore validated raw download cache
         id: raw-cache
         uses: actions/cache/restore@v4
