@@ -19,7 +19,7 @@ from .data_dubai_proxy import SOURCES as DATA_DUBAI_SOURCES
 from .paths import DATA_DIR, DB_PATH, WORKBOOK_PATH
 
 
-LOCAL_SOURCES = DATA_DUBAI_SOURCES | {"baker_hughes", "oil_opec", "fcsc"}
+LOCAL_SOURCES = DATA_DUBAI_SOURCES | {"baker_hughes", "oil_opec", "fcsc", "moet_prices"}
 
 
 def verified_repository_database():
@@ -93,7 +93,7 @@ def publish_daily(store, results_dir, *, bootstrap=False,
                   data_dubai_only=False, local_only=False, moet_only=False, cloud_sources=()):
     cloud_sources = frozenset(cloud_sources)
     if cloud_sources - LOCAL_SOURCES:
-        raise ValueError("HTFA_UAE_CLOUD_SOURCES may list only the six locally scheduled sources")
+        raise ValueError("HTFA_UAE_CLOUD_SOURCES may list only sources eligible for Windows collection")
     local = data_dubai_only or local_only
     source_group = DATA_DUBAI_SOURCES if data_dubai_only else LOCAL_SOURCES - cloud_sources
     sources = (("moet_prices",) if moet_only else
