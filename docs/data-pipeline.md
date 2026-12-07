@@ -38,12 +38,14 @@
 - Quanto 仅取 `emsteel-xw` 的 `published` 记录，拒绝重复月份并排除 `excluded`；缺月只允许有明确原文依据的报价差额、不变价回溯或同文汇率折算，不插值、静默前填或填未来月份。
 - Emsteel 的来源 URL、原文哈希、原币、汇率和质量标记先入库，写表时保留批注。须区分直接报价、差额／沿用推算、口径／年份推断、汇率折算、第三方汇编及第三方均值；保留报价冲突与优惠安排变化的限制。
 - WDI 海合会比较使用六国简单平均，缺任一国留空，不变样本平均、不加权、不插值；现价金额和实际增速分开，三产业占比不强制归一到 100%。
+- MOET 必需品价格以官网迪拜发布日期、商品和门店为键，完整快照追加到 `detail.moet_prices`。`detail.moet_price_publications` 保存发布与采集来源，历史缺失的采集时间留空。`日度_MOET必需品价格` 从库里汇总报价、商品和门店覆盖量。官网日期未变化时保留既有快照。
 
 ## 调度与远端验证
 
 - 可选 Actions Secret `HTFA_DATA_DUBAI_PROXY_URL` 为 DED、DLD、海关航空三个采集子进程配置 HTTP/HTTPS 代理；其他来源与 Release 发布不使用该配置。`cdn.data.dubai` 保持直连，代理用于门户和下载清单。配置必须是有权使用的代理 URL，凭据不入库、不入日志；目标站 TLS 校验保持启用。
 - 启用代理后，先手动运行 **Diagnose UAE source endpoints** 的 `data_dubai_proxy` 检查实时清单及 CDN 下载，再以 `verify_updates` 和 `verify_sources=ded,dld,dubai_customs_air` 验证隔离快照的完整入库与合并。出口国家或服务商标签不代表实际可用，检查失败不得视为采集恢复。
 - 当前由 Windows 负责的来源，在 **Diagnose UAE source endpoints** 中通过 `verify_updates` 的在线下载、入库、合并及历史校验后，可填入 Actions 仓库变量 `HTFA_UAE_CLOUD_SOURCES`，以逗号分隔来源名。确认云端正式发布后，可在 Windows 任务环境设置同一变量以避免重复采集。
+- MOET 纳入 HTFA 每日采集。使用 **Diagnose UAE source endpoints** 的 `verify_updates` 和 `verify_sources=moet_prices` 验证官网完整快照。已有 Release 首次接入时从校验通过的 Git LFS 数据库合入 MOET 历史，再从同一数据库生成工作簿和报告。维护作业可用 `publish_snapshot --moet-only` 单独更新该来源，沿用 Release 基线及并发校验。
 
 - `.github/workflows/energy-supply.yml` 在迪拜时间每日 09:00 执行；17:17 检查当天是否有真实成功的发布任务，无成功记录才补跑。GitHub 调度可能延迟，不能保证准点。保活工作流独立运行。发布前必须通过三个采集器、回滚和质量策略的回归测试。
 - DED、DLD、迪拜海关航空运单、Baker Hughes、OPEC 和 FCSC CPI 由 Windows 计划任务 `HTFA Local Data Refresh` 每日迪拜时间 10:00 执行 `tooling/scripts/refresh_data_dubai.ps1`。任务使用已保存的 Git Credential Manager 凭据，需本机联网且任务账号已登录。候选数据及日志位于 `%LOCALAPPDATA%\HTFA\DataDubai`。两个发布入口均使用最新 Release 作为基线，远端基线变化时重新采集。

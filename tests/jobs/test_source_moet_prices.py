@@ -6,6 +6,7 @@ import pytest
 
 from htfa.monitoring.uae.jobs import db, source_moet_prices as source
 from htfa.monitoring.uae.jobs._moet_client import MoetClient, PriceRecord, SourceDataError, UAE_TIMEZONE
+from htfa.monitoring.uae.jobs.history_validation import validate_history
 
 
 DAY = date(2026, 11, 13)
@@ -83,3 +84,20 @@ def test_rejects_truncated_official_snapshot(monkeypatch):
     monkeypatch.setattr(client, "_fetch_page", lambda *args, **kwargs: {"totalCount": 2, "data": [{}]})
     with pytest.raises(SourceDataError, match="complete snapshot"):
         client.fetch_snapshot()
+
+
+def test_reseeds_from_htfa_and_protects_published_price_history(tmp_path, monkeypatch):
+    before, after = (tmp_path / name for name in ("before.duckdb", "after.duckdb"))
+    monkeypatch.setattr(MoetClient, "fetch_source_updated_at", lambda self: VERSION)
+    monkeypatch.setattr(MoetClient, "fetch_snapshot", lambda self: [RECORD])
+    with db.connect(before) as con:
+        db.init_schema(con)
+        source.update(con)
+    with db.connect(after) as con:
+        db.init_schema(con)
+        assert source.import_history(con, before, from_htfa=True)["inserted"] == 1
+    assert validate_history(before, after)["status"] == "ok"
+    with db.connect(after) as con:
+        con.execute(f"DELETE FROM {source.PRICES}")
+    with pytest.raises(ValueError, match="History keys removed: detail.moet_prices"):
+        validate_history(before, after)

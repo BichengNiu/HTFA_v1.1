@@ -163,6 +163,7 @@ def test_release_discards_stale_upload_when_another_writer_publishes(tmp_path, m
             "ded", "dld", "dubai_customs_air", "baker_hughes", "oil_opec", "fcsc",
         }, False),
         ({"data_dubai_only": True}, {"ded", "dld", "dubai_customs_air"}, False),
+        ({"moet_only": True}, {"moet_prices"}, False),
         ({"cloud_sources": ("dld", "fcsc")}, set(publish_snapshot.HIGH_FREQUENCY_SOURCES) - {
             "ded", "dubai_customs_air", "baker_hughes", "oil_opec",
         }, True),
@@ -187,5 +188,8 @@ def test_publisher_splits_local_from_cloud_sources(tmp_path, monkeypatch, option
         publish=lambda path, *, previous: SimpleNamespace(size=10, sha256="digest"),
     )
     monkeypatch.setattr(publish_snapshot, "refresh", collect)
+    seed_calls = []
+    monkeypatch.setattr(publish_snapshot, "seed_moet_history", lambda: seed_calls.append(True))
     result = publish_snapshot.publish_daily(store, tmp_path, **options)
     assert result["status"] == "verified"
+    assert bool(seed_calls) == ("moet_prices" in expected)

@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
 from htfa.monitoring.uae.contracts.paths import ASSETS_DIR, PROJECT_ROOT
@@ -21,8 +22,8 @@ from .paths import DATA_DIR, DB_PATH, WORKBOOK_PATH
 LOCAL_SOURCES = DATA_DUBAI_SOURCES | {"baker_hughes", "oil_opec", "fcsc"}
 
 
-def seed_from_repository():
-    """Use the existing validated release once, when the object key is empty."""
+def verified_repository_database():
+    """Materialize the LFS baseline and verify it against the checked-out commit."""
     seed_database = ASSETS_DIR / DB_PATH.name
     relative = seed_database.relative_to(PROJECT_ROOT).as_posix()
     pointer = subprocess.check_output(
@@ -40,6 +41,12 @@ def seed_from_repository():
     with seed_database.open("rb") as stream:
         if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
             raise ValueError("Git LFS 基准数据库 SHA-256 校验失败")
+    return seed_database
+
+
+def seed_from_repository():
+    """Use the validated Git LFS pair when the release is empty."""
+    seed_database = verified_repository_database()
     seed_workbook = ASSETS_DIR / WORKBOOK_PATH.name
     with ZipFile(seed_workbook) as workbook:
         if workbook.testzip() is not None:
@@ -52,14 +59,45 @@ def seed_from_repository():
     shutil.copy2(seed_workbook, WORKBOOK_PATH)
 
 
+def seed_moet_history():
+    """Add the approved MOET archive to the current release candidate once."""
+    from htfa.monitoring.energy_supply.jobs.publish import install_pair, publication_lock
+    from . import db, source_moet_prices
+    from .history_validation import validate_history
+    from .publish_report import publish_workbook
+    from .uae_metadata import sync_workbook_dictionary
+
+    with publication_lock(DB_PATH):
+        with db.connect(DB_PATH, read_only=True) as con:
+            if db.table_exists(con, source_moet_prices.PUBLICATIONS):
+                if con.execute(f"SELECT EXISTS (SELECT 1 FROM {source_moet_prices.PUBLICATIONS})").fetchone()[0]:
+                    return
+        archive = verified_repository_database()
+        with TemporaryDirectory(prefix="moet-seed-", dir=DATA_DIR) as temporary:
+            candidate_db = Path(temporary) / DB_PATH.name
+            candidate_workbook = Path(temporary) / WORKBOOK_PATH.name
+            shutil.copy2(DB_PATH, candidate_db)
+            shutil.copy2(WORKBOOK_PATH, candidate_workbook)
+            with db.connect(candidate_db) as con:
+                result = source_moet_prices.import_history(con, archive, from_htfa=True)
+            source_moet_prices.merge(candidate_workbook, database=candidate_db)
+            sync_workbook_dictionary(candidate_workbook, database=candidate_db)
+            with db.connect(candidate_db) as con:
+                publish_workbook(con, candidate_workbook)
+            validate_history(DB_PATH, candidate_db, include_report=True)
+            install_pair(candidate_db, candidate_workbook, DB_PATH, WORKBOOK_PATH)
+        print(f"MOET history seeded: {result}", flush=True)
+
+
 def publish_daily(store, results_dir, *, bootstrap=False,
-                  data_dubai_only=False, local_only=False, cloud_sources=()):
+                  data_dubai_only=False, local_only=False, moet_only=False, cloud_sources=()):
     cloud_sources = frozenset(cloud_sources)
     if cloud_sources - LOCAL_SOURCES:
         raise ValueError("HTFA_UAE_CLOUD_SOURCES may list only the six locally scheduled sources")
     local = data_dubai_only or local_only
     source_group = DATA_DUBAI_SOURCES if data_dubai_only else LOCAL_SOURCES - cloud_sources
-    sources = tuple(name for name in HIGH_FREQUENCY_SOURCES if (name in source_group) == local)
+    sources = (("moet_prices",) if moet_only else
+               tuple(name for name in HIGH_FREQUENCY_SOURCES if (name in source_group) == local))
     if not sources:
         raise ValueError("No sources selected for publication")
     previous = store.current()
@@ -71,7 +109,9 @@ def publish_daily(store, results_dir, *, bootstrap=False,
         print("已发布验证通过的基准快照", flush=True)
     else:
         store.download(previous, DATA_DIR, include_workbook=True)
-    summary = refresh(results_dir, sources=sources, collect_energy=not local)
+    if "moet_prices" in sources:
+        seed_moet_history()
+    summary = refresh(results_dir, sources=sources, collect_energy=not (local or moet_only))
     print(json.dumps(summary, ensure_ascii=False, default=str), flush=True)
     if not summary.get("installed"):
         raise RuntimeError("本次采集没有生成通过验证的快照")
@@ -86,6 +126,7 @@ def main():
     scope = parser.add_mutually_exclusive_group()
     scope.add_argument("--data-dubai-only", action="store_true")
     scope.add_argument("--local-only", action="store_true")
+    scope.add_argument("--moet-only", action="store_true")
     args = parser.parse_args()
     if DATA_DIR == ASSETS_DIR:
         parser.error("HTFA_UAE_DATA_DIR 必须指向独立的云端候选目录")
@@ -99,6 +140,7 @@ def main():
     result = publish_daily(
         store, args.results_dir, bootstrap=args.bootstrap,
         data_dubai_only=args.data_dubai_only, local_only=args.local_only, cloud_sources=cloud_sources,
+        moet_only=args.moet_only,
     )
     (args.results_dir / "remote-verification.json").write_text(
         json.dumps(result), encoding="utf-8",

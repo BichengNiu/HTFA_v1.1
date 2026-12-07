@@ -1,6 +1,7 @@
 """The UAE sources supported by both update and workbook merge commands."""
 
 SOURCES = (
+    "moet_prices",
     "baker_hughes",
     "oil_brent",
     "oil_dubai",

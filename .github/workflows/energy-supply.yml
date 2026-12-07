@@ -10,10 +10,13 @@ on:
       - 'htfa/monitoring/uae/jobs/source_pmi.py'
       - 'htfa/monitoring/uae/jobs/source_foreign_labour.py'
       - 'htfa/monitoring/uae/jobs/source_employment.py'
+      - 'htfa/monitoring/uae/jobs/source_moet_prices.py'
+      - 'htfa/monitoring/uae/jobs/_moet_client.py'
       - 'htfa/monitoring/uae/jobs/refresh_policy.py'
       - 'tests/test_refresh_policy.py'
       - 'tests/test_source_foreign_labour.py'
       - 'tests/test_indicator_independent_periods.py'
+      - 'tests/jobs/test_source_moet_prices.py'
       - 'htfa/monitoring/uae/jobs/update_data.py'
       - 'htfa/monitoring/uae/jobs/daily_refresh.py'
       - 'htfa/monitoring/uae/processing/foreign_labor.py'
@@ -106,7 +109,7 @@ jobs:
           python -m pip check
       - name: Regression tests before publication
         run: |
-          python -m pytest -c tooling/pytest.ini tests/test_indicator_independent_periods.py tests/test_refresh_policy.py tests/test_source_pmi.py tests/test_source_foreign_labour.py tests/test_source_employment.py tests/jobs/test_daily_refresh.py -q
+          python -m pytest -c tooling/pytest.ini tests/test_indicator_independent_periods.py tests/test_refresh_policy.py tests/test_source_pmi.py tests/test_source_foreign_labour.py tests/test_source_employment.py tests/jobs/test_daily_refresh.py tests/jobs/test_source_moet_prices.py tests/jobs/test_snapshot_store.py -q
       - name: Restore validated raw download cache
         id: raw-cache
         uses: actions/cache/restore@v4

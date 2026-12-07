@@ -18,7 +18,9 @@ def observation_tables(con, catalog):
     ).fetchall()
     return [(schema, table, keys) for schema, table, keys in rows
             if (schema == "energy_supply" and table in {"ais_reports", "portwatch_daily", "sea_entries"})
-            or (schema != "energy_supply" and set(keys) & {"period", "date", "month", "week_end", "year", "quarter"})]
+            or (schema != "energy_supply" and set(keys) & {
+                "period", "date", "month", "week_end", "year", "quarter", "publication_date",
+            })]
 
 
 def report_columns(con, catalog, target):

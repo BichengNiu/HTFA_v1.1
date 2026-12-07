@@ -64,7 +64,8 @@ def run_worker(name, directory, results_dir, *, timeout=None, portwatch_ready=Fa
     result_path = results_dir / f"{name}.json"
     if timeout is None:
         timeout = {"energy": 2700, "dubai_customs_air": 5400, "ded": 1800,
-                   "dld": 1800, "employment": 1200, "foreign_labour": 1800}.get(name, 600)
+                   "dld": 1800, "employment": 1200, "foreign_labour": 1800,
+                   "moet_prices": 1800}.get(name, 600)
     # A retry must never consume a previous attempt's result.
     result_path.unlink(missing_ok=True)
     env = {**os.environ, "HTFA_UAE_DATA_DIR": str(directory),

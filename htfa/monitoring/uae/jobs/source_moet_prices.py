@@ -193,9 +193,9 @@ def coverage(con):
                        f"count(DISTINCT branch_id) FROM {PRICES} GROUP BY 1 ORDER BY 1").fetchall()
 
 
-def merge(workbook_path):
+def merge(workbook_path, *, database=None):
     """Rebuild the workbook's daily coverage indicators from DuckDB."""
-    with db.connect(read_only=True) as con:
+    with db.connect(database, read_only=True) as con:
         rows = coverage(con)
     if not rows:
         raise ValueError("No MOET publications to write to the workbook")
@@ -226,14 +226,19 @@ def main():
         records = _download(client, version)
         print(f"MOET publication {version.date()}: {len(records)} validated product-branch prices")
         return
+    from .paths import ASSETS_DIR, DATA_DIR, WORKBOOK_PATH
+    from .publish_report import publish_workbook
+    from .uae_metadata import sync_workbook_dictionary
+
+    if DATA_DIR == ASSETS_DIR:
+        parser.error("HTFA_UAE_DATA_DIR must name an isolated candidate directory")
     with db.connect() as con:
         db.init_schema(con)
         print(import_history(con, args.import_history))
-    print(merge(db.DATA_DIR / "阿联酋.xlsx"))
-    from .publish_report import publish_workbook
-
+    print(merge(WORKBOOK_PATH))
+    sync_workbook_dictionary(WORKBOOK_PATH)
     with db.connect() as con:
-        print(publish_workbook(con, db.DATA_DIR / "阿联酋.xlsx"))
+        print(publish_workbook(con, WORKBOOK_PATH))
 
 
 if __name__ == "__main__":
