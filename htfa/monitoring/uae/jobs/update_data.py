@@ -80,7 +80,7 @@ def run_sources(
                 outcome = module.update(
                     con, force=force, skip_download=skip_download
                 )
-                if outcome.get("status") != "ok":
+                if outcome.get("status") not in {"ok", "partial"}:
                     raise ValueError(f"数据源未报告成功：{outcome.get('status')!r}")
                 results[name] = outcome
                 db.log_run(
@@ -150,15 +150,18 @@ def main(argv: list[str] | None = None) -> int:
         skip_download=args.skip_download,
     )
     failures = 0
+    partials = 0
     for name in names:
         outcome = results[name]
-        marker = "OK" if outcome["status"] == "ok" else "FAIL"
+        marker = {"ok": "OK", "partial": "PART", "failed": "FAIL"}.get(outcome["status"], "FAIL")
         print(
             f"[update_data] {name:<16} {marker:<4} "
             f"rows={outcome.get('rows', 0):>8}  {outcome.get('note', '')}",
             flush=True,
         )
-        if outcome["status"] != "ok":
+        if outcome["status"] == "partial":
+            partials += 1
+        elif outcome["status"] != "ok":
             failures += 1
     metadata_outcome = results["_metadata"]
     print(
@@ -204,7 +207,7 @@ def main(argv: list[str] | None = None) -> int:
         f"database: {db.DB_PATH}",
         flush=True,
     )
-    return 1 if failures else 0
+    return 1 if failures or partials else 0
 
 
 if __name__ == "__main__":

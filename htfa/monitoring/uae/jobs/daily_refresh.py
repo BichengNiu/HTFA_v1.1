@@ -47,7 +47,7 @@ def worker(name, *, portwatch_ready=False):
         raise ValueError(f"Unsupported scheduled source: {name}")
     from .update_data import run_sources
     results = run_sources([name])
-    if any(item["status"] != "ok" for item in results.values()):
+    if any(item["status"] not in {"ok", "partial"} for item in results.values()):
         raise RuntimeError(json.dumps(results, ensure_ascii=False, default=str))
     module = importlib.import_module(f".source_{name}", package=__package__)
     result = module.merge(WORKBOOK_PATH)
@@ -55,7 +55,8 @@ def worker(name, *, portwatch_ready=False):
     retire_workbook(WORKBOOK_PATH)
     if result.get("status") not in {"ok", "skipped"}:
         raise RuntimeError(f"Workbook merge failed: {result}")
-    return {"status": "ok", "update": results[name], "merge": result}
+    return {"status": results[name]["status"], "update": results[name], "merge": result,
+            "source_results": results[name].get("source_results", {})}
 
 
 def run_worker(name, directory, results_dir, *, timeout=None, portwatch_ready=False):
@@ -181,7 +182,7 @@ def refresh(results_dir, *, sources=HIGH_FREQUENCY_SOURCES, collect_energy=True)
             else:
                 install_pair(candidate / DB_PATH.name, candidate / WORKBOOK_PATH.name, DB_PATH, WORKBOOK_PATH)
                 summary["status"] = "partial" if any(
-                    result.get("status") == "error" or any(
+                    result.get("status") in {"error", "partial"} or any(
                         item.get("status") == "error" for item in result.get("source_results", {}).values()
                     ) for result in summary["sources"].values()
                 ) else "ok"

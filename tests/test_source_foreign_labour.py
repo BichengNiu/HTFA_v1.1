@@ -82,3 +82,21 @@ def test_merge_uses_shared_workbook_protocol_and_preserves_other_sheets(tmp_path
         assert sheet.cell(7, 3).value == 100
     finally:
         book.close()
+
+
+def test_one_country_failure_does_not_block_other_country(tmp_path, monkeypatch):
+    monkeypatch.setattr(source, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(source, "download_all", lambda **kw: (
+        {"bangladesh": [{"path": "november.json"}]},
+        {"nepal": {"2083-07": "official PDF unreachable"}},
+    ))
+    monkeypatch.setattr(source, "parse_bangladesh", lambda paths: {"2026-11": 123})
+    with db.connect(":memory:") as con:
+        db.init_schema(con)
+        con.execute("INSERT INTO foreign_labour_monthly VALUES ('2026-10-31','nepal_with_reentry',20,NULL)")
+        result = source.update(con)
+        assert result["status"] == "partial"
+        assert result["source_results"]["bangladesh"]["status"] == "ok"
+        assert result["source_results"]["nepal"]["status"] == "error"
+        assert con.execute("SELECT value FROM foreign_labour_monthly WHERE period='2026-11-30' AND series='bangladesh_clearance'").fetchone() == (123,)
+        assert con.execute("SELECT value FROM foreign_labour_monthly WHERE series='nepal_with_reentry'").fetchone() == (20,)

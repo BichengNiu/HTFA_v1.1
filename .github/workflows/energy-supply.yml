@@ -12,6 +12,13 @@ on:
       - 'htfa/monitoring/uae/jobs/source_employment.py'
       - 'htfa/monitoring/uae/jobs/refresh_policy.py'
       - 'tests/test_refresh_policy.py'
+      - 'tests/test_source_foreign_labour.py'
+      - 'tests/test_indicator_independent_periods.py'
+      - 'htfa/monitoring/uae/jobs/update_data.py'
+      - 'htfa/monitoring/uae/jobs/daily_refresh.py'
+      - 'htfa/monitoring/uae/processing/foreign_labor.py'
+      - 'htfa/monitoring/uae/ui/government_finance/renderer.py'
+      - 'htfa/monitoring/uae/ui/transport/renderer.py'
   schedule:
     # 09:00 Asia/Dubai (UTC+4), once per day.
     - cron: '0 5 * * *'
@@ -143,7 +150,7 @@ jobs:
                   out.write(f"| {name} | {source.get('status', 'ok')} | {detail} |\n")
                   for kind, detail in source.get('source_results', {}).items():
                       message = str(detail.get('error', '')).replace('|', '&#124;').replace('\n', ' ')
-                      out.write(f"| energy/{kind} | {detail['status']} | {message} |\n")
+                      out.write(f"| {name}/{kind} | {detail['status']} | {message} |\n")
           if result['status'] != 'ok':
               raise SystemExit('Some sources failed; validated successful sources were preserved. See artifacts for exact errors.')
       - name: Save source results and collection logs

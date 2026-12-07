@@ -87,11 +87,11 @@ def test_nepal_daily_refresh_downloads_recent_and_reuses_valid_history(tmp_path,
         validator(destination)
     monkeypatch.setattr(fl, "save_download", save)
     result = fl.download_nepal(None, True, previous_records=previous)
-    assert called == [r["url"] for r in records[2:]]
+    assert called == [r["url"] for r in reversed(records[2:])]
     assert [r["retrieval"] for r in result[:2]] == ["validated_historical_cache"] * 2
     called.clear()
     fl.download_nepal(None, True, force=True, previous_records=previous)
-    assert called == [r["url"] for r in records]
+    assert called == [r["url"] for r in reversed(records)]
 
 
 def test_nepal_invalid_download_does_not_replace_existing_pdf(tmp_path, monkeypatch):

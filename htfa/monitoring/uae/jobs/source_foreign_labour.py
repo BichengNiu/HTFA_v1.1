@@ -184,7 +184,10 @@ def discover_nepal_reports(session: requests.Session) -> list[dict[str, Any]]:
                 title,
             )
             if not parsed:
-                progress = re.fullmatch(r"(\S+)\s+महिनाको\s+प्रगति\s+विवरण", title)
+                progress = re.fullmatch(
+                    r"(\S+)\s+महिनाको\s+(?:श्रम\s+स्वीकृति\s+)?प्रगति\s+(?:विवरण|प्रतिवेदन)",
+                    title,
+                )
                 if not progress:
                     continue
                 # New monthly reports omit the year from their title. Read
@@ -229,7 +232,7 @@ def discover_nepal_reports(session: requests.Session) -> list[dict[str, Any]]:
 
 def download_nepal(
     session: requests.Session, refresh: bool, *, force: bool = False,
-    previous_records=(),
+    previous_records=(), errors: dict | None = None,
 ) -> list[dict[str, Any]]:
     """Discover all official reports daily; re-download recent or changed reports."""
     directory = RAW_DIR / "nepal"
@@ -238,7 +241,8 @@ def download_nepal(
     if not records:
         raise RuntimeError("DoFE monthly report discovery returned no reports")
     results = []
-    for index, record in enumerate(records):
+    for index in reversed(range(len(records))):
+        record = records[index]
         key = (record["bs_year"], record["bs_month"])
         destination = directory / (
             f"nepal_dofe_{record['bs_year']}_{record['bs_month']:02d}.pdf"
@@ -253,8 +257,14 @@ def download_nepal(
         # explicit force refresh also checks revisions at unchanged old URLs.
         recent = index >= max(0, len(records) - 3)
         if force or not cache_ok or (refresh and recent):
-            save_download(session, record["url"], destination, b"%PDF", True,
-                          validator=_parse_nepal_pdf)
+            try:
+                save_download(session, record["url"], destination, b"%PDF", True,
+                              validator=_parse_nepal_pdf)
+            except Exception as exc:
+                if errors is None:
+                    raise
+                errors[f"{key[0]}-{key[1]:02d}"] = f"{type(exc).__name__}: {exc}"
+                continue
             retrieval = "downloaded"
         else:
             retrieval = "validated_historical_cache"
@@ -266,7 +276,7 @@ def download_nepal(
     print(f"[foreign_labour] Nepal reports: {sum(r['retrieval'] == 'downloaded' for r in results)} "
           f"downloaded, {sum(r['retrieval'] == 'validated_historical_cache' for r in results)} "
           "validated historical cache", flush=True)
-    return results
+    return sorted(results, key=lambda r: (r["bs_year"], r["bs_month"]))
 
 
 def iter_complete_months(start_year: int, start_month: int):
@@ -333,28 +343,47 @@ def download_bangladesh(
     return results
 
 
-def download_all(refresh: bool = False, *, force: bool = False) -> None:
-    session = build_session()
-    manifest: dict[str, Any] = {
-        "downloaded_on": date.today().isoformat(),
-        "sources": {},
-    }
+def download_all(refresh: bool = False, *, force: bool = False) -> tuple[dict, dict]:
+    """Collect countries independently; return only validated current inputs."""
+    from ._official_download import write_json_atomic
+    from curl_cffi import requests as browser_requests
+
+    manifest = {"downloaded_on": date.today().isoformat(), "sources": {}}
     if MANIFEST_PATH.exists():
         existing = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
         manifest["sources"].update({name: data for name, data in existing.get("sources", {}).items()
                                     if name in {"nepal", "bangladesh"}})
-    from curl_cffi import requests as browser_requests
-
-    with browser_requests.Session(impersonate="chrome") as nepal_session:
-        manifest["sources"]["nepal"] = download_nepal(
-            nepal_session, refresh, force=force,
-            previous_records=manifest["sources"].get("nepal", ()),
-        )
-    manifest["sources"]["bangladesh"] = download_bangladesh(session, refresh)
+    collected, errors = {}, {}
+    nepal_errors = {}
+    try:
+        with browser_requests.Session(impersonate="chrome") as session:
+            records = download_nepal(
+                session, refresh, force=force,
+                previous_records=manifest["sources"].get("nepal", ()),
+                errors=nepal_errors,
+            )
+        if records:
+            collected["nepal"] = records
+            old = {(r["bs_year"], r["bs_month"]): r
+                   for r in manifest["sources"].get("nepal", ())}
+            old.update({(r["bs_year"], r["bs_month"]): r for r in records})
+            manifest["sources"]["nepal"] = list(old.values())
+        if not records or nepal_errors:
+            errors["nepal"] = nepal_errors or {"discovery": "No validated official Nepal reports"}
+    except Exception as exc:
+        errors["nepal"] = {"discovery": f"{type(exc).__name__}: {exc}"}
+    try:
+        with build_session() as session:
+            records = download_bangladesh(session, refresh)
+        if not records:
+            raise ValueError("No official Bangladesh reports")
+        collected["bangladesh"] = records
+        manifest["sources"]["bangladesh"] = records
+    except Exception as exc:
+        errors["bangladesh"] = {"download": f"{type(exc).__name__}: {exc}"}
     RAW_DIR.mkdir(parents=True, exist_ok=True)
-    MANIFEST_PATH.write_text(
-        json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
+    write_json_atomic(MANIFEST_PATH, manifest)
+    return collected, errors
 
 
 def numeric(value: Any) -> int:
@@ -409,18 +438,18 @@ def _parse_nepal_pdf(path: Path) -> tuple[str, dict[str, Any]]:
     }
 
 
-def parse_nepal() -> dict[str, dict[str, Any]]:
+def parse_nepal(paths=None) -> dict[str, dict[str, Any]]:
     monthly: dict[str, dict[str, Any]] = {}
-    for path in sorted((RAW_DIR / "nepal").glob("*.pdf")):
+    for path in sorted(paths if paths is not None else (RAW_DIR / "nepal").glob("*.pdf")):
         key, values = _parse_nepal_pdf(path)
         if key in monthly:
             raise RuntimeError(f"Multiple DoFE periods assigned to {key}")
         monthly[key] = values
     return monthly
 
-def parse_bangladesh() -> dict[str, int]:
+def parse_bangladesh(paths=None) -> dict[str, int]:
     monthly: dict[str, int] = {}
-    for path in sorted((RAW_DIR / "bangladesh").glob("*.json")):
+    for path in sorted(paths if paths is not None else (RAW_DIR / "bangladesh").glob("*.json")):
         match = re.search(r"_(\d{4})_(\d{2})\.json$", path.name)
         if not match:
             continue
@@ -453,20 +482,47 @@ def _rows_to_long(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def update(con, *, force: bool = False, skip_download: bool = False) -> dict:
-    """下载（按需）→ 解析 → 事务内入库 foreign_labour_monthly。"""
-
-    if not skip_download:
-        # Discover all current reports and refresh recent/changed Nepal files;
-        # --force explicitly re-downloads older files at unchanged official URLs.
-        # Bangladesh remains an online refresh of all complete months.
-        download_all(refresh=True, force=force)
-    rows = build_display_rows()
-    long_rows = _rows_to_long(rows)
+    """Publish successful country observations; explicitly report partial failures."""
+    if skip_download:
+        rows = build_display_rows()
+        long_rows = _rows_to_long(rows)
+        source_results = {}
+    else:
+        collected, errors = download_all(refresh=True, force=force)
+        long_rows, source_results = [], {}
+        for name, series in (("nepal", "nepal_with_reentry"), ("bangladesh", "bangladesh_clearance")):
+            try:
+                records = collected.get(name, [])
+                if not records:
+                    raise ValueError(f"No validated online files: {errors.get(name)}")
+                paths = [DATA_DIR / record["path"] for record in records]
+                values = parse_nepal(paths) if name == "nepal" else parse_bangladesh(paths)
+                if not values:
+                    raise ValueError("No valid observations")
+                incoming = []
+                for month, value in sorted(values.items(), reverse=True):
+                    year, number = map(int, month.split("-"))
+                    incoming.extend(_rows_to_long([{
+                        "date": calendar_month_end(year, number),
+                        series: value["with_reentry"] if name == "nepal" else value,
+                    }]))
+                long_rows.extend(incoming)
+                source_results[name] = {
+                    "status": "error" if name in errors else "ok",
+                    "rows": len(incoming), "latest_period": max(values),
+                    "error": errors.get(name),
+                }
+            except Exception as exc:
+                source_results[name] = {"status": "error", "rows": 0,
+                                        "error": f"{type(exc).__name__}: {exc}"}
+        if not long_rows:
+            raise RuntimeError(f"Both foreign labour sources failed: {source_results}")
     with transaction(con):
         db.merge_observations(con, "foreign_labour_monthly", long_rows, ("period", "series"))
         validate_display_rows(_rows_from_db(con))
-    note = f"{len(long_rows)} 条序列观测（{rows[-1]['date']} 至 {rows[0]['date']}）"
-    return {"status": "ok", "rows": len(long_rows), "note": note}
+    status = "partial" if any(r["status"] == "error" for r in source_results.values()) else "ok"
+    note = f"{len(long_rows)} 条有效序列观测；逐国结果：{json.dumps(source_results, ensure_ascii=False)}"
+    return {"status": status, "rows": len(long_rows), "note": note, "source_results": source_results}
 
 
 def _rows_from_db(con) -> list[dict[str, Any]]:
