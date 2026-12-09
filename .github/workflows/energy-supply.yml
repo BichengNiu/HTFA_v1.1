@@ -7,6 +7,8 @@ on:
       - '.github/workflows/energy-supply.yml'
       - 'tooling/requirements/requirements-energy-collector.txt'
       - 'tooling/requirements/requirements-daily-collector.txt'
+      - 'htfa/monitoring/uae/jobs/source_portwatch.py'
+      - 'tests/test_source_portwatch.py'
       - 'htfa/monitoring/uae/jobs/source_pmi.py'
       - 'htfa/monitoring/uae/jobs/source_foreign_labour.py'
       - 'htfa/monitoring/uae/jobs/source_employment.py'
@@ -22,6 +24,12 @@ on:
       - 'htfa/monitoring/uae/processing/foreign_labor.py'
       - 'htfa/monitoring/uae/ui/government_finance/renderer.py'
       - 'htfa/monitoring/uae/ui/transport/renderer.py'
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/energy-supply.yml'
+      - 'htfa/monitoring/uae/jobs/source_portwatch.py'
+      - 'tests/test_source_portwatch.py'
   schedule:
     # 09:00 Asia/Dubai (UTC+4), once per day.
     - cron: '0 5 * * *'
@@ -39,11 +47,34 @@ permissions:
   actions: read
 
 concurrency:
-  group: htfa-snapshot-writer
+  group: ${{ github.event_name == 'pull_request' && format('htfa-pr-{0}', github.event.pull_request.number) || 'htfa-snapshot-writer' }}
   cancel-in-progress: false
 
 jobs:
+  regression:
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: false
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: pip
+          cache-dependency-path: tooling/requirements/requirements-daily-collector.txt
+      - name: Install collection dependencies
+        run: |
+          python -m pip install -r tooling/requirements/requirements-daily-collector.txt
+          python -m pip install 'pytest>=8,<10'
+      - name: Regression tests
+        run: |
+          python -m pytest -c tooling/pytest.ini tests/test_source_portwatch.py tests/test_indicator_independent_periods.py tests/test_refresh_policy.py tests/jobs/test_daily_refresh.py -q
   check:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     outputs:
       refresh: ${{ steps.check.outputs.refresh }}
@@ -109,7 +140,7 @@ jobs:
           python -m pip check
       - name: Regression tests before publication
         run: |
-          python -m pytest -c tooling/pytest.ini tests/test_indicator_independent_periods.py tests/test_refresh_policy.py tests/test_source_pmi.py tests/test_source_foreign_labour.py tests/test_source_employment.py tests/jobs/test_daily_refresh.py tests/jobs/test_source_moet_prices.py tests/jobs/test_snapshot_store.py -q
+          python -m pytest -c tooling/pytest.ini tests/test_source_portwatch.py tests/test_indicator_independent_periods.py tests/test_refresh_policy.py tests/test_source_pmi.py tests/test_source_foreign_labour.py tests/test_source_employment.py tests/jobs/test_daily_refresh.py tests/jobs/test_source_moet_prices.py tests/jobs/test_snapshot_store.py -q
       - name: Restore validated raw download cache
         id: raw-cache
         uses: actions/cache/restore@v4
