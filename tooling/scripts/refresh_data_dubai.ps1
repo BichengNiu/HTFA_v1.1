@@ -1,6 +1,6 @@
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
-$work = Join-Path $env:LOCALAPPDATA 'HTFA\DataDubai'
+$work = 'D:\HTFA\DataDubai'
 $results = Join-Path $work 'results'
 New-Item -ItemType Directory -Path $results -Force | Out-Null
 $log = Join-Path $results 'task.log'
