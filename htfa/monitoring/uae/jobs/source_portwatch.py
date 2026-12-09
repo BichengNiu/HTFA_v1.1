@@ -860,9 +860,8 @@ def _monthly_observations(con) -> list["Observation"]:
     油轮过境次数、油轮载货容量；按月份与 UAE 合并（缺失月份补 None）。
     """
 
-    max_dates = [
-        row[0]
-        for row in con.execute(
+    uae_max, hormuz_max = (
+        row[0] for row in con.execute(
             """
             SELECT max(date) FROM detail.portwatch_uae_daily
             UNION ALL
@@ -870,21 +869,9 @@ def _monthly_observations(con) -> list["Observation"]:
             WHERE portid = 'chokepoint6'
             """
         ).fetchall()
-        if row[0] is not None
-    ]
-    cutoffs = [
-        cutoff
-        for cutoff in (
-            last_complete_month_end(observed_through)
-            for observed_through in max_dates
-        )
-        if cutoff is not None
-    ]
-    if not cutoffs:
-        return []
-    # UAE 港口与霍尔木兹必须使用共同完整月份，避免一行月度数据混入
-    # 两个不同的覆盖边界。
-    cutoff = min(cutoffs)
+    )
+    uae_cutoff = last_complete_month_end(uae_max)
+    hormuz_cutoff = last_complete_month_end(hormuz_max)
 
     uae_rows = con.execute(
         """
@@ -903,7 +890,7 @@ def _monthly_observations(con) -> list["Observation"]:
         GROUP BY month
         ORDER BY month
         """,
-        [cutoff],
+        [uae_cutoff],
     ).fetchall()
     hormuz_rows = con.execute(
         """
@@ -916,15 +903,17 @@ def _monthly_observations(con) -> list["Observation"]:
         GROUP BY month
         ORDER BY month
         """,
-        [cutoff],
+        [hormuz_cutoff],
     ).fetchall()
+    uae_by_month = {row[0]: tuple(row[1:]) for row in uae_rows}
     hormuz_by_month = {row[0]: tuple(row[1:]) for row in hormuz_rows}
     return [
         Observation(
-            period=row[0],
-            values=tuple(row[1:]) + hormuz_by_month.get(row[0], (None,) * 2),
+            period=month,
+            values=uae_by_month.get(month, (None,) * len(UAE_INDICATORS))
+            + hormuz_by_month.get(month, (None,) * len(CHOKEPOINT_INDICATORS)),
         )
-        for row in uae_rows
+        for month in sorted(uae_by_month.keys() | hormuz_by_month.keys())
     ]
 
 
