@@ -608,3 +608,25 @@ def test_online_update_verifies_registry_and_vintage_before_publishing_caches(
             assert source.update(con)["rows"] == 2
             assert con.execute("SELECT portid FROM detail.portwatch_chokepoint_daily").fetchall() == [("chokepoint6",)]
         assert sorted(filters) == ["1=1", "portid='port5'"]
+
+
+@pytest.mark.parametrize("port_end,choke_end,expected", [
+    (date(2026, 7, 31), date(2026, 7, 30), (10, None)),
+    (date(2026, 7, 30), date(2026, 7, 31), (None, 5)),
+    (date(2026, 7, 31), None, (10, None)),
+    (None, date(2026, 7, 31), (None, 5)),
+])
+def test_monthly_aggregation_independent_periods(port_end, choke_end, expected):
+    with duckdb.connect(":memory:") as con:
+        con.execute("CREATE SCHEMA detail")
+        con.execute(source.UAE_TABLE_DDL)
+        con.execute(source.CHOKEPOINT_TABLE_DDL)
+        if port_end:
+            row = (port_end, "p1", "Port 1", "United Arab Emirates", "ARE", *([10] * 21))
+            con.execute("INSERT INTO detail.portwatch_uae_daily VALUES (" + ",".join("?" for _ in row) + ")", row)
+        if choke_end:
+            row = (choke_end, "chokepoint6", "Hormuz", *([5] * 14))
+            con.execute("INSERT INTO detail.portwatch_chokepoint_daily VALUES (" + ",".join("?" for _ in row) + ")", row)
+        observations = source._monthly_observations(con)
+        assert [item.period for item in observations] == ["2026-07"]
+        assert (observations[0].values[0], observations[0].values[-1]) == expected
