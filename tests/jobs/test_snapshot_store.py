@@ -157,18 +157,18 @@ def test_release_discards_stale_upload_when_another_writer_publishes(tmp_path, m
     "options, expected, collect_energy",
     [
         ({}, set(publish_snapshot.HIGH_FREQUENCY_SOURCES) - {
-            "ded", "dld", "dubai_customs_air", "oil_opec",
+            "ded", "dld", "dubai_customs_air",
         }, True),
         ({"local_only": True}, {
-            "ded", "dld", "dubai_customs_air", "oil_opec",
+            "ded", "dld", "dubai_customs_air",
         }, False),
         ({"data_dubai_only": True}, {"ded", "dld", "dubai_customs_air"}, False),
         ({"moet_only": True}, {"moet_prices"}, False),
         ({"cloud_sources": ("dld", "fcsc")}, set(publish_snapshot.HIGH_FREQUENCY_SOURCES) - {
-            "ded", "dubai_customs_air", "oil_opec",
+            "ded", "dubai_customs_air",
         }, True),
         ({"local_only": True, "cloud_sources": ("dld", "fcsc")}, {
-            "ded", "dubai_customs_air", "oil_opec",
+            "ded", "dubai_customs_air",
         }, False),
         ({"cloud_sources": publish_snapshot.LOCAL_SOURCES}, set(publish_snapshot.HIGH_FREQUENCY_SOURCES), True),
     ],
