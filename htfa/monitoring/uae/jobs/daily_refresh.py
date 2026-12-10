@@ -151,7 +151,7 @@ def _deferred_retry(name, outcome):
     detail = str(outcome.get("error", ""))
     if name == "dot_t100":
         return "ConnectionError" in detail or "Timeout" in detail
-    if name == "fcsc":
+    if name in {"fcsc", "oil_opec"}:
         # The same official export has succeeded in isolated runs. A single
         # later attempt is bounded; no authentication or endpoint bypass.
         return "HTTP Error 403" in detail or "HTTP Error 429" in detail or "Timeout" in detail

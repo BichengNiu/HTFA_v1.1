@@ -18,7 +18,8 @@ from datetime import date, datetime, timezone
 from html.parser import HTMLParser
 from io import BytesIO
 from pathlib import Path
-from urllib.parse import urlencode, urljoin
+from urllib.error import HTTPError
+from urllib.parse import urlencode, urljoin, urlsplit
 
 import pandas as pd
 
@@ -42,6 +43,7 @@ IMF_DUBAI_API_URL = (
     "IMF.RES,PCPS/G001.POILDUB.USD.M?startPeriod=1992-01"
 )
 OPEC_MOMR_HOME_URL = "https://publications.opec.org/momr"
+OPEC_PDF_PAGE = "https://momr.opec.org/pdf-download/"
 OPEC_PRODUCTION_TABLE = "opec_crude_production_monthly"
 EIA_PRICE_TABLE = "eia_brent_spot_daily"
 DUBAI_PRICE_TABLE = "imf_dubai_crude_monthly"
@@ -622,13 +624,123 @@ def _download_opec(*, force: bool, existing_latest: date | None) -> str:
     return "；".join(notes)
 
 
+def _parse_opec_pdf_pages(pages, *, report_month):
+    """Read only the secondary-source tb/d table, never direct communication."""
+    matches = []
+    for text in pages:
+        heading = re.search(
+            r"Table\s+5\s*[-–]\s*\d+\s*:\s*(?:DoC|OPEC)\s+crude oil production"
+            r"\s+based on\s+secondary sources,\s*tb/d", text, re.I,
+        )
+        if heading is None:
+            continue
+        section = text[heading.end():]
+        section = re.split(r"\b(?:Notes:|Source:|Table\s+5\s*[-–]\s*\d+\s*:)", section, maxsplit=1, flags=re.I)[0]
+        row = re.search(r"(?m)^\s*UAE[ \t]+([^\r\n]+)", section)
+        if row is None:
+            raise ValueError("OPEC PDF secondary-source table lacks UAE")
+        header = section[:row.start()]
+        # Identify the numeric column header, not any other country data.
+        month_pattern = r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{2}"
+        month_header = next((line for line in header.splitlines()
+                             if len(re.findall(month_pattern, line, re.I)) >= 2), None)
+        if month_header is None:
+            raise ValueError("OPEC PDF lacks monthly column headers")
+        columns = re.findall(month_pattern + r"|\b[1-4]Q\d{2}\b|\b20\d{2}\b",
+                             month_header, re.I)
+        values = row.group(1).split()
+        # One final column is the month-on-month change.
+        if len(values) != len(columns) + 1:
+            raise ValueError("OPEC PDF UAE column count mismatch")
+        observations = []
+        for label, value in zip(columns, values):
+            if not re.fullmatch(month_pattern, label, re.I):
+                continue
+            period = datetime.strptime(label, "%b %y").date()
+            period = period.replace(day=calendar.monthrange(period.year, period.month)[1])
+            if period >= report_month:
+                raise ValueError("OPEC PDF observation is not a completed report month")
+            observations.append(ProductionObservation(
+                period, _positive_number(value, field="OPEC PDF production") * 1000,
+                f"{period:%Y-%m}",
+            ))
+        if not observations or len({item.period for item in observations}) != len(observations):
+            raise ValueError("OPEC PDF monthly observations missing or duplicate")
+        matches.append(observations)
+    if len(matches) != 1:
+        raise ValueError("OPEC PDF does not contain exactly one secondary-source table")
+    observations = sorted(matches[0], key=lambda item: item.period)
+    expected = report_month - pd.Timedelta(days=1)
+    if observations[-1].period != expected:
+        raise ValueError("OPEC PDF does not contain the prior observation month")
+    return observations
+
+
+def _download_opec_pdf():
+    """Use the separately published official PDF, with its normal download session."""
+    import requests
+    from pypdf import PdfReader
+
+    with requests.Session() as session:
+        page = session.get(OPEC_PDF_PAGE, timeout=60)
+        page.raise_for_status()
+        title = re.search(r"Download Monthly Oil Market Report\s*[-–]\s*([A-Za-z]+ \d{4})",
+                          page.text, re.I)
+        if title is None:
+            raise ValueError("OPEC PDF page lacks report month")
+        report_month = datetime.strptime(title.group(1), "%B %Y").date().replace(day=1)
+        if report_month > date.today().replace(day=1):
+            raise ValueError("OPEC PDF page advertises a future report")
+        links = re.findall(r"""href\s*=\s*["']([^"']+)["']""", page.text, re.I)
+        candidates = {urljoin(OPEC_PDF_PAGE, link.replace("&amp;", "&")) for link in links
+                      if "pdf_delivery_momr.php" in link}
+        candidates = {url for url in candidates
+                      if urlsplit(url).scheme == "https"
+                      and urlsplit(url).hostname == "momr.opec.org"
+                      and urlsplit(url).path == "/pdf-download/res/pdf_delivery_momr.php"}
+        if len(candidates) != 1:
+            raise ValueError("OPEC PDF page lacks unique official delivery link")
+        response = session.get(next(iter(candidates)), timeout=120,
+                               headers={"Referer": OPEC_PDF_PAGE})
+        response.raise_for_status()
+        if urlsplit(response.url).scheme != "https" or urlsplit(response.url).hostname not in {
+            "momr.opec.org", "www.opec.org", "opec.org",
+        } or not response.content.startswith(b"%PDF-"):
+            raise ValueError("OPEC official download did not return a PDF")
+    reader = PdfReader(BytesIO(response.content))
+    cover = reader.pages[0].extract_text() or ""
+    if not re.search(r"\b" + report_month.strftime("%B %Y") + r"\b", cover, re.I):
+        raise ValueError("OPEC PDF cover does not match published report month")
+    observations = _parse_opec_pdf_pages(
+        (page.extract_text(extraction_mode="layout") or "" for page in reader.pages),
+        report_month=report_month,
+    )
+    RAW_DIR.mkdir(parents=True, exist_ok=True)
+    path = RAW_DIR / f"momr-{report_month:%Y-%m}.pdf"
+    with tempfile.NamedTemporaryFile(dir=RAW_DIR, delete=False) as handle:
+        temporary = Path(handle.name)
+        handle.write(response.content)
+    try:
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return [replace(item, source_file=path.name) for item in observations]
+
+
 def _prepare_opec(*, force: bool, skip_download: bool, con) -> tuple[list[dict], str]:
     existing_latest = con.execute(f"SELECT max(period) FROM {OPEC_PRODUCTION_TABLE}").fetchone()[0]
-    note = "" if skip_download else _download_opec(force=force, existing_latest=existing_latest)
-    paths = [OPEC_RAW_PATH, *sorted(
-        RAW_DIR.glob("momr_supply_*.html"), key=_opec_supply_sort_key, reverse=True,
-    )]
-    observations = parse_opec_production_reports(paths)
+    try:
+        note = "" if skip_download else _download_opec(force=force, existing_latest=existing_latest)
+    except HTTPError as exc:
+        if exc.code not in {403, 404, 408, 429, 500, 502, 503, 504}:
+            raise
+        observations = _download_opec_pdf()
+        note = f"Official OPEC PDF {OPEC_PDF_PAGE}; interactive edition HTTP {exc.code}"
+    else:
+        paths = [OPEC_RAW_PATH, *sorted(
+            RAW_DIR.glob("momr_supply_*.html"), key=_opec_supply_sort_key, reverse=True,
+        )]
+        observations = parse_opec_production_reports(paths)
     if existing_latest and observations[-1].period < existing_latest:
         raise ValueError(f"OPEC 月报早于现有数据 {existing_latest}")
     if existing_latest and observations[-1].period > existing_latest:

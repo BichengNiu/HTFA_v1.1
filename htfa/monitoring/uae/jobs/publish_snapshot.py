@@ -94,7 +94,7 @@ def seed_moet_history():
 
 def publish_daily(store, results_dir, *, bootstrap=False,
                   data_dubai_only=False, local_only=False, moet_only=False, cloud_sources=()):
-    cloud_sources = frozenset(cloud_sources) | VERIFIED_CLOUD_SOURCES
+    cloud_sources = frozenset(cloud_sources) | VERIFIED_CLOUD_SOURCES | {"oil_opec"}
     if cloud_sources - LOCAL_SOURCES:
         raise ValueError("HTFA_UAE_CLOUD_SOURCES may list only sources eligible for Windows collection")
     local = data_dubai_only or local_only
