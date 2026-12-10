@@ -48,3 +48,8 @@ def test_dubai_header_variants_keep_completed_november(label, code):
 def test_reject_ambiguous_wrong_commodity_or_unit(label, unit, duplicate):
     with pytest.raises(ValueError):
         parse_workbook(_payload(label, unit, duplicate=duplicate), today=date(2026, 12, 10))
+
+
+def test_parenthesized_official_unit():
+    assert parse_workbook(_payload("Crude oil, Dubai", "($/bbl)"),
+                          today=date(2026, 12, 10))[-1] == (date(2026, 11, 30), 90.2)

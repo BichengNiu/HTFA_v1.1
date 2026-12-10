@@ -67,7 +67,9 @@ def parse_workbook(payload, *, today=None):
             raise ValueError("Pink Sheet lacks a unique Dubai crude oil column")
         column = next(iter(candidates))
         if not any(column < len(row) and
-                   normalized(row[column]).replace(" ", "") in {"$/bbl", "us$/bbl", "usd/bbl"}
+                   normalized(row[column]).replace(" ", "") in {
+                       "$/bbl", "us$/bbl", "usd/bbl", "($/bbl)", "(us$/bbl)", "(usd/bbl)",
+                   }
                    for row in headers):
             raise ValueError("Pink Sheet Dubai series lacks USD/barrel unit")
         rows = {}
