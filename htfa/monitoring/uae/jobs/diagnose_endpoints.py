@@ -194,7 +194,8 @@ def main() -> None:
         diagnose_network()
         return
     if args.data_dubai:
-        from .verify_data_dubai_access import DATASET_URLS
+        from .verify_data_dubai_access import BASE_URLS, DATASETS
+        DATASET_URLS = {name: BASE_URLS['PROD'] + '/open/' + value[0] for name, value in DATASETS.items()}
 
         # Follow the public portal's entry/session and its documented JS calls.
         # Response bodies and signed download URLs are deliberately not logged.

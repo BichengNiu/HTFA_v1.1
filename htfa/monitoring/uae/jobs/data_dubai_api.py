@@ -1,0 +1,184 @@
+"""Bounded, rate-limited Data Dubai CSV acquisition. No publication or logging of rows."""
+from __future__ import annotations
+
+import csv
+import hashlib
+import json
+import os
+import sqlite3
+import tempfile
+import time
+from decimal import Decimal
+from pathlib import Path
+
+import requests
+
+from .verify_data_dubai_access import BASE_URLS, DATASETS, HEALTH_PATH, TOKEN_PATH
+
+# The existing DED aggregator prefers the legal-form descriptor, not the
+# commerce-register type. Preserve both so the old aggregation is unchanged.
+FIELDS = {name: tuple(fields) for name, (_, _, fields) in DATASETS.items()}
+FIELDS["ded"] += ("legal_type_desc_en",)
+DATE_FIELDS = {"ded": "issue_date", "dld": "instance_date", "dubai_customs_air": "createddate"}
+
+
+class ApiError(RuntimeError):
+    pass
+
+
+class ApiClient:
+    def __init__(self, session, *, environment, identifier, client_id, client_secret):
+        if environment not in BASE_URLS or not all((identifier, client_id, client_secret)):
+            raise ApiError("Missing environment-specific Data Dubai configuration")
+        self.session = session
+        self.base = BASE_URLS[environment]
+        self.identifier = identifier
+        self.client_id = client_id
+        self.client_secret = client_secret
+        self.token = None
+        self.expires = 0.0
+        self.last_request = 0.0
+
+    @classmethod
+    def from_environment(cls, session):
+        return cls(session, environment=os.environ.get("DATA_DUBAI_ENV", "STG"),
+                   identifier=os.environ.get("DATA_DUBAI_IDENTIFIER", ""),
+                   client_id=os.environ.get("DATA_DUBAI_API_KEY", ""),
+                   client_secret=os.environ.get("DATA_DUBAI_API_SECRET", ""))
+
+    def _request(self, method, path, **kwargs):
+        for attempt in range(3):
+            time.sleep(max(0.0, 1.1 - (time.monotonic() - self.last_request)))
+            self.last_request = time.monotonic()
+            try:
+                response = self.session.request(method, self.base + path,
+                    timeout=30, allow_redirects=False, **kwargs)
+            except requests.RequestException:
+                if attempt == 2:
+                    raise ApiError("Data Dubai network failure") from None
+                time.sleep(2 ** attempt)
+                continue
+            if response.status_code in {429, 500, 502, 503, 504} and attempt < 2:
+                delay = response.headers.get("Retry-After", "")
+                if delay.isdigit() and int(delay) > 30:
+                    raise ApiError("Data Dubai retry interval exceeds request budget")
+                time.sleep(max(2 ** attempt, int(delay) if delay.isdigit() else 0))
+                continue
+            if response.status_code != 200:
+                raise ApiError(f"Data Dubai HTTP {response.status_code}")
+            try:
+                body = response.json(parse_float=Decimal)
+            except ValueError:
+                raise ApiError("Data Dubai returned invalid JSON") from None
+            if not isinstance(body, dict) or body.get("success") is False or any(
+                body.get(k) for k in ("Exception", "exception", "fault", "error")
+            ):
+                raise ApiError("Data Dubai returned an error envelope")
+            return body
+        raise ApiError("Data Dubai request retry budget exhausted")
+
+    def authenticate(self):
+        payload = self._request("POST", TOKEN_PATH,
+            headers={"x-DDA-SecurityApplicationIdentifier": self.identifier, "Content-Type": "application/json"},
+            json={"grant_type": "client_credentials", "client_id": self.client_id, "client_secret": self.client_secret})
+        token = payload.get("access_token")
+        if not isinstance(token, str) or not token:
+            raise ApiError("Data Dubai token missing")
+        try:
+            expires = int(payload.get("expires_in", 3600))
+        except (ValueError, TypeError):
+            raise ApiError("Invalid token lifetime") from None
+        if expires <= 0:
+            raise ApiError("Invalid token lifetime")
+        self.token = token
+        self.expires = time.monotonic() + min(3000, max(1, expires - 60))
+        health = self._request("GET", HEALTH_PATH, headers=self._headers())
+        if health.get("status") != "success":
+            raise ApiError("Data Dubai health check failed")
+
+    def _headers(self):
+        return {"Authorization": f"Bearer {self.token}", "Accept": "application/json"}
+
+    def page(self, source, *, page, page_size=1000, order_by=None, order_dir="asc", filter_expr=None):
+        route, key, _ = DATASETS[source]
+        if not 1 <= page_size <= 1000 or page < 1 or order_dir not in {"asc", "desc"}:
+            raise ValueError("Invalid page parameters")
+        order_by = order_by or key
+        if order_by not in FIELDS[source]:
+            raise ValueError("Invalid sort column")
+        if not self.token or time.monotonic() >= self.expires:
+            self.authenticate()
+        params = {"page": page, "pageSize": page_size, "order_by": order_by,
+                  "order_dir": order_dir, "column": ",".join(FIELDS[source])}
+        if filter_expr is not None:
+            params["filter"] = filter_expr
+        payload = self._request("GET", "/open/" + route, headers=self._headers(), params=params)
+        rows = payload.get("results")
+        if not isinstance(rows, list) or len(rows) > page_size:
+            raise ApiError("Invalid Data Dubai results page")
+        for row in rows:
+            if not isinstance(row, dict) or any(field not in row for field in FIELDS[source]):
+                raise ApiError("Missing required Data Dubai fields")
+            if row[key] in (None, "") or any(isinstance(row[field], (list, dict)) for field in FIELDS[source]):
+                raise ApiError("Invalid Data Dubai primary key or scalar field")
+        return rows
+
+
+def _digest(rows):
+    return hashlib.sha256(json.dumps(rows, sort_keys=True, default=str,
+                                     ensure_ascii=False).encode()).hexdigest()
+
+
+def download_csv(client, source, destination, *, page_size=1000, max_pages=2000,
+                 sample_pages=None, order_dir="asc"):
+    """Stream to a temporary file; reject duplicate keys, capped scans and changed endpoints.
+
+    Full mode requires an explicit empty terminal page and stable first/last
+    pages. These checks are necessary but do not establish authoritative total
+    row count or production readiness. Sample mode never claims completeness.
+    """
+    destination = Path(destination)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    if not 1 <= max_pages <= 20000 or (sample_pages is not None and not 1 <= sample_pages <= max_pages):
+        raise ValueError("Invalid scan budget")
+    key = DATASETS[source][1]
+    total = 0
+    terminal = False
+    first_digest = last_digest = None
+    last_page = 0
+    with tempfile.TemporaryDirectory(prefix=".data-dubai-", dir=destination.parent) as scratch:
+        staged = Path(scratch) / "snapshot.csv"
+        with sqlite3.connect(Path(scratch) / "keys.sqlite") as keys, staged.open("w", encoding="utf-8", newline="") as out:
+            keys.execute("CREATE TABLE seen (key TEXT PRIMARY KEY) WITHOUT ROWID")
+            writer = csv.DictWriter(out, fieldnames=FIELDS[source], extrasaction="ignore")
+            writer.writeheader()
+            for page in range(1, (sample_pages or max_pages) + 1):
+                rows = client.page(source, page=page, page_size=page_size, order_dir=order_dir)
+                if not rows:
+                    terminal = True
+                    break
+                if first_digest is None:
+                    first_digest = _digest(rows)
+                last_digest, last_page = _digest(rows), page
+                try:
+                    keys.executemany("INSERT INTO seen VALUES (?)", [(str(row[key]),) for row in rows])
+                    keys.commit()
+                except sqlite3.IntegrityError:
+                    raise ApiError("Duplicate primary key across or within pages") from None
+                writer.writerows(rows)
+                total += len(rows)
+            if not total:
+                raise ApiError("No Data Dubai records")
+            if sample_pages is None:
+                if not terminal:
+                    raise ApiError("Scan page budget exhausted before empty terminal page")
+                for page, expected in ((1, first_digest), (last_page, last_digest)):
+                    rows = client.page(source, page=page, page_size=page_size, order_dir=order_dir)
+                    if _digest(rows) != expected:
+                        raise ApiError("Snapshot changed during scan")
+                if client.page(source, page=last_page + 1, page_size=page_size, order_dir=order_dir):
+                    raise ApiError("Terminal page changed during scan")
+        os.replace(staged, destination)
+    return {"source": source, "rows": total, "pages": last_page, "page_size": page_size,
+            "sample_only": sample_pages is not None, "terminal_empty_page": terminal,
+            "publication_permitted": False}
