@@ -1,0 +1,117 @@
+name: Data Dubai cloud API preflight
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/data-dubai-cloud-preflight.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: data-dubai-cloud-preflight
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          lfs: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Probe official API over direct HTTPS without credentials
+        shell: python
+        run: |
+          import json
+          import socket
+          import ssl
+          import urllib.error
+          import urllib.request
+          from pathlib import Path
+          import os
+
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+
+          opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+          results = {}
+          for env, host in (("STG", "stg-apis.data.dubai"), ("PROD", "apis.data.dubai")):
+              result = {}
+              try:
+                  socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+                  result["dns"] = "ok"
+                  with socket.create_connection((host, 443), timeout=10) as conn:
+                      with ssl.create_default_context().wrap_socket(conn, server_hostname=host):
+                          result["tls"] = "ok"
+              except OSError as exc:
+                  result["network_error"] = type(exc).__name__
+              for label, path, method, payload in (
+                  ("health", "/secure/ddads/healthcheck/1.0.0/health", "GET", None),
+                  ("token", "/secure/ssis/dubaiai/gatewaytoken/1.0.0/getAccessToken", "POST",
+                   b'{"grant_type":"client_credentials"}'),
+              ):
+                  request = urllib.request.Request("https://" + host + path, data=payload,
+                      method=method, headers={"Content-Type": "application/json", "Accept": "application/json"})
+                  try:
+                      with opener.open(request, timeout=15) as response:
+                          status, raw = response.status, response.read(16384)
+                  except urllib.error.HTTPError as exc:
+                      status, raw = exc.code, exc.read(16384)
+                  except (OSError, urllib.error.URLError) as exc:
+                      result[label] = {"network_error": type(exc).__name__}
+                      continue
+                  info = {"http_status": status}
+                  try:
+                      body = json.loads(raw)
+                      if isinstance(body, dict):
+                          code = body.get("error")
+                          if code in ("invalid_client", "invalid_request", "unauthorized_client", "unsupported_grant_type"):
+                              info["oauth_error"] = code
+                  except (ValueError, UnicodeError):
+                      pass
+                  result[label] = info
+              results[env] = result
+          print(json.dumps(results, indent=2))
+          (Path(os.environ["RUNNER_TEMP"]) / "data-dubai-network.json").write_text(json.dumps(results), encoding="utf-8")
+      - name: Check whether STG credentials are configured
+        id: credentials
+        env:
+          DATA_DUBAI_IDENTIFIER: ${{ secrets.DATA_DUBAI_STG_IDENTIFIER }}
+          DATA_DUBAI_API_KEY: ${{ secrets.DATA_DUBAI_STG_CLIENT_ID }}
+          DATA_DUBAI_API_SECRET: ${{ secrets.DATA_DUBAI_STG_CLIENT_SECRET }}
+        shell: python
+        run: |
+          import os
+          names = ("DATA_DUBAI_IDENTIFIER", "DATA_DUBAI_API_KEY", "DATA_DUBAI_API_SECRET")
+          ready = all(os.environ.get(name, "").strip() for name in names)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              output.write(f"ready={str(ready).lower()}\n")
+          print("STG credentials configured: " + str(ready))
+      - name: Verify all three datasets if STG credentials are configured
+        if: steps.credentials.outputs.ready == 'true'
+        env:
+          DATA_DUBAI_ENV: STG
+          DATA_DUBAI_IDENTIFIER: ${{ secrets.DATA_DUBAI_STG_IDENTIFIER }}
+          DATA_DUBAI_API_KEY: ${{ secrets.DATA_DUBAI_STG_CLIENT_ID }}
+          DATA_DUBAI_API_SECRET: ${{ secrets.DATA_DUBAI_STG_CLIENT_SECRET }}
+        run: |
+          python -m pip install requests
+          python -m htfa.monitoring.uae.jobs.verify_data_dubai_access
+      - name: Save only non-sensitive diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: data-dubai-cloud-preflight-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/data-dubai-network.json
+            ${{ runner.temp }}/data-dubai-api-access.json
+          if-no-files-found: warn
+          retention-days: 14
