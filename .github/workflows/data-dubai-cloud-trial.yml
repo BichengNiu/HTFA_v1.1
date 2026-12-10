@@ -48,7 +48,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         shell: python
         run: |
-          import json, os
+          import json, os, sys
+          sys.path.insert(0, os.environ["GITHUB_WORKSPACE"])
           from pathlib import Path
           from tempfile import TemporaryDirectory
 
