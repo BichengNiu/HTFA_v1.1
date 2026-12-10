@@ -169,3 +169,58 @@ def test_wam_cloud_uses_database_baseline_and_still_requires_online_scan(tmp_pat
         con.execute("UPDATE detail.wam_military_strike_daily SET uavs=1")
         with pytest.raises(ValueError, match="inconsistent pressure"):
             source_wam.load_database_daily_observations(con)
+
+
+@pytest.mark.parametrize("name,error,expected", [
+    ("dot_t100", "ConnectionError: Connection reset by peer", True),
+    ("fcsc", "HTTP Error 403", True),
+    ("fcsc", "HTTP Error 429", True),
+    ("fcsc", "ValueError: historical data would be lost", False),
+    ("portwatch", "ConnectionError", False),
+])
+def test_deferred_retry_is_limited_to_observed_transient_failures(name, error, expected):
+    assert daily_refresh._deferred_retry(name, {"status": "error", "error": error}) is expected
+    assert not daily_refresh._deferred_retry(name, {"status": "ok"})
+
+
+def test_deferred_retry_restores_checkpoint_and_does_not_block_other_sources(tmp_path, monkeypatch):
+    from htfa.monitoring.energy_supply.jobs import publish, snapshot_update
+    data = tmp_path / "data"
+    data.mkdir()
+    database, excel = data / "uae.duckdb", data / "阿联酋.xlsx"
+    database.write_bytes(b"original-db")
+    excel.write_bytes(b"original-xlsx")
+    monkeypatch.setattr(daily_refresh, "DATA_DIR", data)
+    monkeypatch.setattr(daily_refresh, "DB_PATH", database)
+    monkeypatch.setattr(daily_refresh, "WORKBOOK_PATH", excel)
+    monkeypatch.setattr(publish, "publication_lock", lambda path: nullcontext())
+    monkeypatch.setattr(snapshot_update, "inspect", lambda path: {})
+    monkeypatch.setattr(snapshot_update, "validate_progress", lambda *args: None)
+    monkeypatch.setattr(daily_refresh, "validate_history", lambda *args, **kwargs: {"status": "ok"})
+    monkeypatch.setattr(daily_refresh, "record_source_attempt", lambda *args: None)
+    calls = []
+
+    def run(name, directory, results_dir):
+        calls.append(name)
+        candidate = directory / database.name
+        if name == "fcsc" and calls.count(name) == 1:
+            candidate.write_bytes(b"rejected")
+            (directory / (database.name + ".wal")).write_bytes(b"stale WAL")
+            return {"status": "error", "error": "HTTP Error 403"}
+        if name == "other":
+            assert candidate.read_bytes() == b"original-db"
+            candidate.write_bytes(b"other-published")
+        elif name == "fcsc":
+            assert candidate.read_bytes() == b"other-published"
+            assert not (directory / (database.name + ".wal")).exists()
+            candidate.write_bytes(b"both-published")
+        elif name == "finalize":
+            assert candidate.read_bytes() == b"both-published"
+        return {"status": "ok"}
+
+    monkeypatch.setattr(daily_refresh, "run_worker", run)
+    result = daily_refresh.refresh(tmp_path / "results", sources=["fcsc", "other"], collect_energy=False)
+    assert calls == ["fcsc", "other", "fcsc", "finalize"]
+    assert result["status"] == "ok"
+    assert result["first_attempt_failures"]["fcsc"]["status"] == "error"
+    assert database.read_bytes() == b"both-published"
