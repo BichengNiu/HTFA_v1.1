@@ -53,23 +53,27 @@ def parse_workbook(payload, *, today=None):
     workbook = load_workbook(BytesIO(payload), read_only=True, data_only=True)
     try:
         sheet = workbook["Monthly Prices"]
-        column = None
-        header_units = []
+        # Historical workbooks may omit machine-readable series codes. Match
+        # only the exact official commodity label or code and its own unit.
+        headers = list(sheet.iter_rows(min_row=1, max_row=15, values_only=True))
+        def normalized(value):
+            return " ".join(str(value).split()).casefold()
+        labels = {i for row in headers for i, value in enumerate(row)
+                  if normalized(value) == "crude oil, dubai"}
+        codes = {i for row in headers for i, value in enumerate(row)
+                 if normalized(value) == "crude_dubai"}
+        candidates = labels | codes
+        if len(candidates) != 1:
+            raise ValueError("Pink Sheet lacks a unique Dubai crude oil column")
+        column = next(iter(candidates))
+        if not any(column < len(row) and
+                   normalized(row[column]).replace(" ", "") in {
+                       "$/bbl", "us$/bbl", "usd/bbl", "($/bbl)", "(us$/bbl)", "(usd/bbl)",
+                   }
+                   for row in headers):
+            raise ValueError("Pink Sheet Dubai series lacks USD/barrel unit")
         rows = {}
-        for index, row in enumerate(sheet.iter_rows(values_only=True)):
-            if column is None:
-                if index >= 15:
-                    raise ValueError("Pink Sheet lacks CRUDE_DUBAI series code")
-                codes = [i for i, value in enumerate(row) if str(value).strip().upper() == "CRUDE_DUBAI"]
-                if codes:
-                    if len(codes) != 1:
-                        raise ValueError("Duplicate Pink Sheet Dubai series")
-                    column = codes[0]
-                    if not any(column < len(values) and "$/bbl" in str(values[column]).lower() for values in header_units):
-                        raise ValueError("Pink Sheet Dubai series lacks USD/barrel unit")
-                else:
-                    header_units.append(row)
-                continue
+        for row in sheet.iter_rows(values_only=True):
             raw = row[0]
             if isinstance(raw, (date, datetime)):
                 year, month = raw.year, raw.month
