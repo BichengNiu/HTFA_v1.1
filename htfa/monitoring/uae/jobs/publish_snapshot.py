@@ -20,6 +20,9 @@ from .paths import DATA_DIR, DB_PATH, WORKBOOK_PATH
 
 
 LOCAL_SOURCES = DATA_DUBAI_SOURCES | {"baker_hughes", "oil_opec", "fcsc", "moet_prices"}
+# Cloud collection and full isolated snapshot validation confirmed. Use the
+# same default on both hosts, so upgraded Windows jobs do not duplicate them.
+VERIFIED_CLOUD_SOURCES = frozenset({"baker_hughes", "fcsc", "moet_prices"})
 
 
 def verified_repository_database():
@@ -91,7 +94,7 @@ def seed_moet_history():
 
 def publish_daily(store, results_dir, *, bootstrap=False,
                   data_dubai_only=False, local_only=False, moet_only=False, cloud_sources=()):
-    cloud_sources = frozenset(cloud_sources)
+    cloud_sources = frozenset(cloud_sources) | VERIFIED_CLOUD_SOURCES
     if cloud_sources - LOCAL_SOURCES:
         raise ValueError("HTFA_UAE_CLOUD_SOURCES may list only sources eligible for Windows collection")
     local = data_dubai_only or local_only

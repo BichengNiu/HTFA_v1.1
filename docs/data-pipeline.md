@@ -61,3 +61,5 @@
 - `source-attempts.json` 从共享 DuckDB 的 `meta_source_runs` 读取统一的 `daily/<source>` 状态，区分 cloud/windows、最近尝试与最近成功；失败的原始数据回滚，成功发布的候选保留失败状态记录。尚未执行的来源不伪装成成功。
 - 世界银行 Pink Sheet 迪拜价格作为独立来源保存，不修改 IMF 序列。图表仅在 IMF 最新有效观察期之后展示明确标注的参考点；IMF 新数据发布后参考点自动退出缺口展示。石油收入仍使用 EIA Brent 与 OPEC 产量。
 - PortWatch 分别检查港口和海峡自然月的节点/日期完整性；单指标缺失值不当作零。WAM 月度 sitemap 缺少应覆盖的出版日期时保留历史，不新增无证据的零记录。
+
+- 2026-12-10：FCSC 与 MOET 在隔离的 GitHub Actions 运行 [48532151307](https://github.com/BichengNiu/HTFA_v1.1/actions/runs/48532151307) 中完成真实在线采集、工作簿合并和历史校验。两者与已验证的 Baker Hughes 统一默认云端更新。Windows 日更保留 DED、DLD、海关航空、OPEC；旧本机代码需同步 main 方能采用新分工。FCSC 观察期截至 2026-06、MOET 最新源端出版日 2026-11-13，云端迁移不代表源端已经公布更晚观测。
