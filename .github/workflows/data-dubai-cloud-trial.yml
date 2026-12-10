@@ -27,6 +27,60 @@ permissions:
   contents: read
 
 jobs:
+  baseline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GIT_LFS_SKIP_SMUDGE: '1'
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          lfs: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install baseline verification dependencies
+        run: python -m pip install requests duckdb
+      - name: Inspect published source coverage without changing it
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: python
+        run: |
+          import json, os
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+
+          import duckdb
+          from htfa.monitoring.uae.data.snapshot_store import ReleaseStore
+
+          store = ReleaseStore(token=os.environ["GH_TOKEN"])
+          snapshot = store.current()
+          if snapshot is None:
+              raise SystemExit("No published baseline")
+          tables = {
+              "ded": ("ded_monthly", "month"),
+              "dld_monthly": ("dld_sales_monthly", "period"),
+              "dld_weekly": ("dld_investment_pipeline_weekly", "week_end"),
+              "dld_detail": ("detail.dld_transactions", "instance_date"),
+              "dubai_customs_air": ("dubai_airway_bill_monthly", "period"),
+          }
+          result = {}
+          with TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as directory:
+              store.download(snapshot, directory)
+              with duckdb.connect(str(Path(directory) / "uae.duckdb"), read_only=True) as con:
+                  for name, (table, column) in tables.items():
+                      count, start, end = con.execute(f"SELECT count(*), min({column}), max({column}) FROM {table}").fetchone()
+                      result[name] = {"rows": count, "first_period": start, "last_period": end}
+          print(json.dumps(result, default=str, ensure_ascii=False), flush=True)
+          (Path(os.environ["RUNNER_TEMP"]) / "data-dubai-baseline.json").write_text(json.dumps(result, default=str), encoding="utf-8")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: data-dubai-baseline-${{ github.run_id }}
+          path: ${{ runner.temp }}/data-dubai-baseline.json
+          retention-days: 14
+
   trial:
     strategy:
       fail-fast: false

@@ -43,8 +43,9 @@ def query_probe(client, source):
     newest = [str(row[date_field])[:10] for row in latest if row.get(date_field)]
     earliest = [str(row[date_field])[:10] for row in oldest if row.get(date_field)]
     result = {"latest_date_sample": max(newest, default=None), "earliest_date_sample": min(earliest, default=None)}
-    if newest:
-        day = max(newest)
+    if newest or earliest:
+        day = max(newest or earliest)
+        result["filter_test_day"] = day
         for label, expression in (("date_equal", f"{date_field}={day}"),
                                   ("date_ge", f"{date_field}>={day}")):
             try:
@@ -86,6 +87,7 @@ def _pipeline(source, raw_path, con):
         db.replace(con, "dld_investment_pipeline_weekly", weekly)
         db.replace(con, "dld_sales_monthly", monthly)
         return source_dld.sheet_specs(con), {"weekly_rows": len(weekly), "sales_rows": len(monthly)}
+    customs.RAW_DIR.mkdir(parents=True, exist_ok=True)
     gz_path = raw_path.with_suffix(".csv.gz")
     with raw_path.open("rb") as src, gzip.open(gz_path, "wb") as dst:
         shutil.copyfileobj(src, dst)
