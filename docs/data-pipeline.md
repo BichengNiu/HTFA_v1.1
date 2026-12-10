@@ -54,3 +54,10 @@
 - 每次从公开 GitHub Release `htfa-data` 的最新快照继续，保留源级回滚及历史完整性校验。使用一个 ZIP 打包完整 DuckDB 和对应 Excel；附件名包含 SHA-256，发布后核对 GitHub 返回的大小和摘要，再清理同一 Release 中的旧快照附件。下载时重新计算摘要。
 - 首次迁移在 GitHub Actions 手动运行 **Daily UAE and energy supply refresh**，勾选 `bootstrap` 从已验证的 Git LFS 基准初始化。此后计划任务自动发布，`remote-verification.json` 记录远端校验结果。发布使用工作流内置令牌。
 - Streamlit Community Cloud 自动读取公开 Release。独立部署可设置 `HTFA_RELEASE_SNAPSHOT=1` 启用；页面重跑时每五分钟最多检查一次版本。下载失败时继续使用当前进程最近验证的快照。首次迁移前可读取仓库基准。
+
+### 数据更新验收
+
+- 每次成功发布输出 `indicator-periods.json`，以 report.observations 中真实非空有限数值计算逐指标最新观察期；空白日期不能代表已更新。
+- `source-attempts.json` 从共享 DuckDB 的 `meta_source_runs` 读取统一的 `daily/<source>` 状态，区分 cloud/windows、最近尝试与最近成功；失败的原始数据回滚，成功发布的候选保留失败状态记录。尚未执行的来源不伪装成成功。
+- 世界银行 Pink Sheet 迪拜价格作为独立来源保存，不修改 IMF 序列。图表仅在 IMF 最新有效观察期之后展示明确标注的参考点；IMF 新数据发布后参考点自动退出缺口展示。石油收入仍使用 EIA Brent 与 OPEC 产量。
+- PortWatch 分别检查港口和海峡自然月的节点/日期完整性；单指标缺失值不当作零。WAM 月度 sitemap 缺少应覆盖的出版日期时保留历史，不新增无证据的零记录。

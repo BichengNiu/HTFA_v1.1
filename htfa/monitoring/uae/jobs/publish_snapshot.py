@@ -111,7 +111,8 @@ def publish_daily(store, results_dir, *, bootstrap=False,
         store.download(previous, DATA_DIR, include_workbook=True)
     if "moet_prices" in sources:
         seed_moet_history()
-    summary = refresh(results_dir, sources=sources, collect_energy=not (local or moet_only))
+    summary = refresh(results_dir, sources=sources, collect_energy=not (local or moet_only),
+                      scope="windows" if (local or moet_only) else "cloud")
     # Report scope explicitly; an omitted Windows source is not a successful cloud source.
     summary["scope"] = {"attempted": list(sources), "local_assigned": sorted(LOCAL_SOURCES - cloud_sources),
                         "not_attempted": sorted(set(HIGH_FREQUENCY_SOURCES) - set(sources))}

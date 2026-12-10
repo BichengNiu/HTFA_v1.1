@@ -876,18 +876,21 @@ def _monthly_observations(con) -> list["Observation"]:
     uae_rows = con.execute(
         """
         SELECT strftime(date_trunc('month', date), '%Y-%m') AS month,
-               SUM(portcalls) AS v0,
-               SUM(portcalls_container) AS v1,
-               SUM(portcalls_tanker) AS v2,
-               SUM(import) AS v3,
-               SUM(import_container) AS v4,
-               SUM(import_tanker) AS v5,
-               SUM(export) AS v6,
-               SUM(export_container) AS v7,
-               SUM(export_tanker) AS v8
+               CASE WHEN COUNT(portcalls) = COUNT(*) THEN SUM(portcalls) END AS v0,
+               CASE WHEN COUNT(portcalls_container) = COUNT(*) THEN SUM(portcalls_container) END AS v1,
+               CASE WHEN COUNT(portcalls_tanker) = COUNT(*) THEN SUM(portcalls_tanker) END AS v2,
+               CASE WHEN COUNT(import) = COUNT(*) THEN SUM(import) END AS v3,
+               CASE WHEN COUNT(import_container) = COUNT(*) THEN SUM(import_container) END AS v4,
+               CASE WHEN COUNT(import_tanker) = COUNT(*) THEN SUM(import_tanker) END AS v5,
+               CASE WHEN COUNT(export) = COUNT(*) THEN SUM(export) END AS v6,
+               CASE WHEN COUNT(export_container) = COUNT(*) THEN SUM(export_container) END AS v7,
+               CASE WHEN COUNT(export_tanker) = COUNT(*) THEN SUM(export_tanker) END AS v8
         FROM detail.portwatch_uae_daily
         WHERE date <= ?
         GROUP BY month
+        HAVING COUNT(*) = (SELECT COUNT(DISTINCT portid) FROM detail.portwatch_uae_daily)
+                           * DAY(LAST_DAY(MIN(date)))
+           AND COUNT(DISTINCT portid) = (SELECT COUNT(DISTINCT portid) FROM detail.portwatch_uae_daily)
         ORDER BY month
         """,
         [uae_cutoff],
@@ -895,12 +898,13 @@ def _monthly_observations(con) -> list["Observation"]:
     hormuz_rows = con.execute(
         """
         SELECT strftime(date_trunc('month', date), '%Y-%m') AS month,
-               SUM(n_total) AS v0,
-               SUM(n_tanker) AS v1
+               CASE WHEN COUNT(n_total) = COUNT(*) THEN SUM(n_total) END AS v0,
+               CASE WHEN COUNT(n_tanker) = COUNT(*) THEN SUM(n_tanker) END AS v1
         FROM detail.portwatch_chokepoint_daily
         WHERE portid = 'chokepoint6'
           AND date <= ?
         GROUP BY month
+        HAVING COUNT(*) = DAY(LAST_DAY(MIN(date)))
         ORDER BY month
         """,
         [hormuz_cutoff],

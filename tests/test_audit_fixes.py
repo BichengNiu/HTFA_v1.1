@@ -71,3 +71,20 @@ def test_observation_periods_use_non_null_values():
         rows = indicator_periods(con)
         assert [row["latest_published_period"] for row in rows] == ["2026-10-31", "2026-11-30", None]
         assert [row["observations"] for row in rows] == [1,1,0]
+
+
+def test_source_attempts_preserve_previous_success_on_failed_retry(tmp_path):
+    from datetime import datetime, timezone, timedelta
+    from htfa.monitoring.uae.jobs import daily_refresh, db
+    path = tmp_path / "audit.duckdb"
+    with db.connect(path) as con:
+        db.init_schema(con)
+    earlier = datetime.now(timezone.utc) - timedelta(minutes=5)
+    daily_refresh.record_source_attempt(path, "oil_opec", {"status": "ok", "update": {"latest_source_period": "2026-10"}}, earlier, "windows")
+    daily_refresh.record_source_attempt(path, "oil_opec", {"status": "error", "error": "sensitive raw error"}, datetime.now(timezone.utc), "cloud")
+    with db.connect(path, read_only=True) as con:
+        result = daily_refresh.source_attempts(con)["oil_opec"]
+    assert result["status"] == "error"
+    assert result["scope"] == "cloud"
+    assert result["last_success_at"]
+    assert result["period_evidence"]["latest_source_period"] is None

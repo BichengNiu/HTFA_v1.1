@@ -43,7 +43,9 @@ def worker(name, *, portwatch_ready=False):
         with db.connect() as con:
             report = publish_workbook(con, WORKBOOK_PATH)
             periods = indicator_periods(con)
-        return {"status": "ok", "dictionary": dictionary, "report": report, "indicator_periods": periods}
+            attempts = source_attempts(con)
+        return {"status": "ok", "dictionary": dictionary, "report": report,
+                "indicator_periods": periods, "source_attempts": attempts}
     if name not in HIGH_FREQUENCY_SOURCES:
         raise ValueError(f"Unsupported scheduled source: {name}")
     from .update_data import run_sources
@@ -111,7 +113,38 @@ def copy_pair(source, destination):
         shutil.copy2(source / name, destination / name)
 
 
-def refresh(results_dir, *, sources=HIGH_FREQUENCY_SOURCES, collect_energy=True):
+def record_source_attempt(database, name, outcome, started, scope):
+    """Keep source-level audit evidence, including failure after data rollback."""
+    from . import db
+    update = outcome.get("update") or {}
+    evidence = {"latest_source_period": update.get("latest_source_period"),
+                "source_periods": update.get("source_periods"),
+                "latest_observed_period": update.get("latest_observed_period")}
+    with db.connect(database) as con:
+        db.log_run(con, "daily/" + name, outcome.get("status", "error"), inputs=scope,
+                   note=json.dumps(evidence, ensure_ascii=False, default=str),
+                   started_at=started.replace(tzinfo=None),
+                   finished_at=datetime.now(timezone.utc).replace(tzinfo=None))
+
+
+def source_attempts(con):
+    """Return latest attempt and successful-at time from the shared snapshot."""
+    rows = con.execute(
+        "SELECT source, started_at, finished_at, status, inputs, note "
+        "FROM meta_source_runs WHERE starts_with(source, 'daily/') ORDER BY finished_at DESC"
+    ).fetchall()
+    result = {}
+    for source, started, finished, status, scope, note in rows:
+        name = source.removeprefix("daily/")
+        item = result.setdefault(name, {"last_attempt_at": started.isoformat() + "Z",
+            "last_finished_at": finished.isoformat() + "Z", "status": status,
+            "scope": scope, "last_success_at": None, "period_evidence": json.loads(note)})
+        if status == "ok" and item["last_success_at"] is None:
+            item["last_success_at"] = finished.isoformat() + "Z"
+    return result
+
+
+def refresh(results_dir, *, sources=HIGH_FREQUENCY_SOURCES, collect_energy=True, scope="unspecified"):
     """Install one validated pair while preserving every failed source baseline."""
     from htfa.monitoring.energy_supply.jobs.publish import install_pair, publication_lock
     from htfa.monitoring.energy_supply.jobs.snapshot_update import inspect, validate_progress
@@ -143,6 +176,7 @@ def refresh(results_dir, *, sources=HIGH_FREQUENCY_SOURCES, collect_energy=True)
         successful = []
         for name in [*sources, *(["energy"] if collect_energy else [])]:
             copy_pair(candidate, checkpoint)
+            attempt_started = datetime.now(timezone.utc)
             print(f"[daily] {name}: started", flush=True)
             if name == "energy":
                 outcome = run_worker(
@@ -168,6 +202,7 @@ def refresh(results_dir, *, sources=HIGH_FREQUENCY_SOURCES, collect_energy=True)
             else:
                 successful.append(name)
                 print(f"[daily] {name}: {outcome.get('status', 'ok')}", flush=True)
+            record_source_attempt(candidate / DB_PATH.name, name, outcome, attempt_started, scope)
         if successful:
             final = run_worker("finalize", candidate, results_dir)
             if final.get("status") != "error":
@@ -178,6 +213,11 @@ def refresh(results_dir, *, sources=HIGH_FREQUENCY_SOURCES, collect_energy=True)
                     validate_progress(inspect(DB_PATH), inspect(candidate / DB_PATH.name))
                 except Exception as exc:
                     final = {"status": "error", "error": str(exc)}
+            attempts = final.pop("source_attempts", None)
+            if attempts is not None:
+                summary["source_attempts"] = attempts
+                (results_dir / "source-attempts.json").write_text(
+                    json.dumps(attempts, ensure_ascii=False, indent=2), encoding="utf-8")
             periods = final.pop("indicator_periods", None)
             if periods is not None:
                 (results_dir / "indicator-periods.json").write_text(
