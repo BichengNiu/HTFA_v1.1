@@ -1,6 +1,16 @@
 name: Diagnose UAE source endpoints
 
 on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/uae-source-diagnostics.yml'
+      - 'htfa/monitoring/uae/jobs/source_oil_opec.py'
+      - 'htfa/monitoring/uae/jobs/source_fcsc.py'
+      - 'htfa/monitoring/uae/jobs/source_moet_prices.py'
+      - 'htfa/monitoring/uae/jobs/source_ded.py'
+      - 'htfa/monitoring/uae/jobs/source_dld.py'
+      - 'htfa/monitoring/uae/jobs/source_dubai_customs_air.py'
   workflow_dispatch:
     inputs:
       runner:
@@ -55,7 +65,47 @@ permissions:
   contents: read
 
 jobs:
+  verify_local_assigned:
+    if: github.event_name == 'pull_request'
+    name: Isolated cloud verification (${{ matrix.source }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 110
+    strategy:
+      fail-fast: false
+      matrix:
+        source: [oil_opec, fcsc, moet_prices, ded, dld, dubai_customs_air]
+    env:
+      PYTHONUNBUFFERED: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+      GIT_LFS_SKIP_SMUDGE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: false
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: pip
+          cache-dependency-path: tooling/requirements/requirements-daily-collector.txt
+      - name: Install collector dependencies
+        run: python -m pip install -r tooling/requirements/requirements-daily-collector.txt
+      - name: Verify live download, DuckDB and workbook in an isolated copy
+        env:
+          HTFA_UAE_DATA_DIR: ${{ runner.temp }}/source-verification-data
+          GH_TOKEN: ${{ github.token }}
+          VERIFY_SOURCES: ${{ matrix.source }}
+        run: python -m htfa.monitoring.uae.jobs.diagnose_endpoints --verify-updates
+      - name: Save verification evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: local-source-${{ matrix.source }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/source-verification
+          retention-days: 14
+          if-no-files-found: warn
   diagnose:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
     timeout-minutes: ${{ inputs.verify_updates && 160 || 30 }}
     env:
