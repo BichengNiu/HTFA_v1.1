@@ -37,7 +37,6 @@ jobs:
     timeout-minutes: ${{ inputs.full_snapshot && 330 || 15 }}
     env:
       DATA_DUBAI_ENV: ${{ inputs.environment || 'STG' }}
-      HTFA_UAE_DATA_DIR: ${{ runner.temp }}/data-dubai-trial
       GIT_LFS_SKIP_SMUDGE: '1'
       PYTHONUNBUFFERED: '1'
       PYTHONDONTWRITEBYTECODE: '1'
@@ -58,6 +57,7 @@ jobs:
           python -m pytest -c tooling/pytest.ini tests/test_data_dubai_api_access.py tests/test_data_dubai_api_snapshot.py tests/test_source_ded.py tests/test_source_dld.py tests/test_source_dubai_customs_air.py -q
       - name: Authenticated isolated collection
         env:
+          HTFA_UAE_DATA_DIR: ${{ runner.temp }}/data-dubai-trial
           DATA_DUBAI_IDENTIFIER: ${{ secrets[format('DATA_DUBAI_{0}_IDENTIFIER', inputs.environment || 'STG')] }}
           DATA_DUBAI_API_KEY: ${{ secrets[format('DATA_DUBAI_{0}_CLIENT_ID', inputs.environment || 'STG')] }}
           DATA_DUBAI_API_SECRET: ${{ secrets[format('DATA_DUBAI_{0}_CLIENT_SECRET', inputs.environment || 'STG')] }}
