@@ -28,6 +28,7 @@ from htfa.monitoring.uae.ui.oil.charts import (
 )
 from htfa.monitoring.uae.contracts.oil.data import (
     DUBAI_PRICE_INDICATOR,
+    DUBAI_WB_PRICE_INDICATOR,
     EIA_PRICE_INDICATORS,
     OilMarketData,
 )
@@ -239,7 +240,19 @@ def _render_charts(st_obj: Any, data: OilMarketData, revenue: pd.DataFrame) -> N
     revenue_window = within_month_window(
         revenue, first_month=revenue_last_month - 36, last_month=revenue_last_month
     )
-    price_last_month = max(brent_price.index.max(), dubai_price.index.max()).to_period("M")
+    reference_name = DUBAI_WB_PRICE_INDICATOR[0]
+    reference = None
+    if reference_name in data.prices:
+        reference = _monthly_mean_series(data.prices[reference_name]).rename(reference_name)
+        # Only show WB reference points after the last valid IMF month, as a
+        # distinct series; when IMF catches up, the temporary points disappear.
+        reference = reference.loc[reference.index > dubai_price.index.max()]
+        if not reference.empty:
+            price_source_text += "、" + data.metadata[reference_name].source
+    last_dates = [brent_price.index.max(), dubai_price.index.max()]
+    if reference is not None and not reference.empty:
+        last_dates.append(reference.index.max())
+    price_last_month = max(last_dates).to_period("M")
     price_window = within_month_window(
         brent_price.to_frame(),
         first_month=price_last_month - 36,
@@ -254,6 +267,9 @@ def _render_charts(st_obj: Any, data: OilMarketData, revenue: pd.DataFrame) -> N
         .join(dubai_window, how="outer")
         .sort_index()
     )
+    if reference is not None and not reference.empty:
+        reference = within_month_window(reference, first_month=price_last_month - 36, last_month=price_last_month)
+        price_download = price_download.join(reference, how="outer").sort_index()
     revenue_download = revenue_window[
         [
             REVENUE_COLUMN,
@@ -303,7 +319,8 @@ def _render_charts(st_obj: Any, data: OilMarketData, revenue: pd.DataFrame) -> N
         render_pyplot_figure(
             st_obj,
             build_oil_price_figure(
-                price_window, price_source_text, dubai_price=dubai_window
+                price_window, price_source_text, dubai_price=dubai_window,
+                reference_price=reference,
             ),
             bbox_inches=None,
             place_legend_bottom=False,

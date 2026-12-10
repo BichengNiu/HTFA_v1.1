@@ -223,6 +223,20 @@ def discover_auto_articles(
             )
             for node in nodes
         ]
+        # An empty or stale official sitemap cannot justify zero observations.
+        valid_days = set()
+        for value in published_values:
+            try:
+                published_day = date.fromisoformat(value[:10])
+            except (ValueError, TypeError):
+                continue
+            if (published_day.year, published_day.month) == (int(month_match.group(1)), int(month_match.group(2))):
+                valid_days.add(published_day)
+        required_start = max(start, date(int(month_match.group(1)), int(month_match.group(2)), 1))
+        next_month = (required_start.replace(day=28) + timedelta(days=4)).replace(day=1)
+        required_end = min(end, next_month - timedelta(days=1))
+        if not valid_days or max(valid_days) < required_end or min(valid_days) > required_start:
+            raise RuntimeError(f"WAM sitemap publication coverage is incomplete: {label}; requested {required_start} through {required_end}")
         scans.append({
             "url": sitemap_url,
             "sha256": hashlib.sha256(body).hexdigest(),

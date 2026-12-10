@@ -37,12 +37,13 @@ def worker(name, *, portwatch_ready=False):
             raise RuntimeError(json.dumps(outcome, ensure_ascii=False, default=str))
         return outcome
     if name == "finalize":
-        from .publish_report import publish_workbook
+        from .publish_report import publish_workbook, indicator_periods
         from .uae_metadata import sync_workbook_dictionary
         dictionary = sync_workbook_dictionary(WORKBOOK_PATH)
         with db.connect() as con:
             report = publish_workbook(con, WORKBOOK_PATH)
-        return {"status": "ok", "dictionary": dictionary, "report": report}
+            periods = indicator_periods(con)
+        return {"status": "ok", "dictionary": dictionary, "report": report, "indicator_periods": periods}
     if name not in HIGH_FREQUENCY_SOURCES:
         raise ValueError(f"Unsupported scheduled source: {name}")
     from .update_data import run_sources
@@ -65,7 +66,7 @@ def run_worker(name, directory, results_dir, *, timeout=None, portwatch_ready=Fa
     if timeout is None:
         timeout = {"energy": 2700, "dubai_customs_air": 5400, "ded": 1800,
                    "dld": 1800, "employment": 1200, "foreign_labour": 1800,
-                   "moet_prices": 1800}.get(name, 600)
+                   "moet_prices": 1800, "dot_t100": 1800}.get(name, 600)
     # A retry must never consume a previous attempt's result.
     result_path.unlink(missing_ok=True)
     env = {**os.environ, "HTFA_UAE_DATA_DIR": str(directory),
@@ -177,6 +178,10 @@ def refresh(results_dir, *, sources=HIGH_FREQUENCY_SOURCES, collect_energy=True)
                     validate_progress(inspect(DB_PATH), inspect(candidate / DB_PATH.name))
                 except Exception as exc:
                     final = {"status": "error", "error": str(exc)}
+            periods = final.pop("indicator_periods", None)
+            if periods is not None:
+                (results_dir / "indicator-periods.json").write_text(
+                    json.dumps(periods, ensure_ascii=False, indent=2), encoding="utf-8")
             summary["publication"] = final
             if final.get("status") == "error":
                 summary["status"] = "error"

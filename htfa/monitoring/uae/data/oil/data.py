@@ -9,7 +9,7 @@ from htfa.monitoring.uae.contracts.oil.data import DUBAI_MONTHLY_SHEET
 from htfa.monitoring.uae.contracts.oil.data import RIG_COUNT_SHEET
 from htfa.monitoring.uae.contracts.oil.data import RIG_COUNT_INDICATOR
 from htfa.monitoring.uae.contracts.oil.data import EIA_PRICE_INDICATORS
-from htfa.monitoring.uae.contracts.oil.data import DUBAI_PRICE_INDICATOR
+from htfa.monitoring.uae.contracts.oil.data import DUBAI_PRICE_INDICATOR, DUBAI_WB_MONTHLY_SHEET, DUBAI_WB_PRICE_INDICATOR
 from htfa.monitoring.uae.contracts.oil.data import OPEC_PRODUCTION_INDICATOR
 
 
@@ -32,6 +32,14 @@ def read_oil_market_data(source: PublishedUAEData):
             expected_unit="美元/桶",
         )
         prices = prices.join(dubai_prices, how="outer")
+        if DUBAI_WB_MONTHLY_SHEET in tables.sheet_names:
+            reference, reference_metadata = parse_target_sheet(
+                tables, sheet_name=DUBAI_WB_MONTHLY_SHEET,
+                targets=(DUBAI_WB_PRICE_INDICATOR,), allowed_frequencies={"月度"},
+                expected_unit="美元/桶",
+            )
+            prices = prices.join(reference, how="outer")
+            dubai_metadata.update(reference_metadata)
         production_frame, production_metadata = parse_target_sheet(
             tables,
             sheet_name=OPEC_MONTHLY_SHEET,

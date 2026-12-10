@@ -72,7 +72,7 @@ jobs:
           python -m pip install 'pytest>=8,<10'
       - name: Regression tests
         run: |
-          python -m pytest -c tooling/pytest.ini tests/test_source_portwatch.py tests/test_indicator_independent_periods.py tests/test_refresh_policy.py tests/jobs/test_daily_refresh.py -q
+          python -m pytest -c tooling/pytest.ini tests/test_source_portwatch.py tests/test_indicator_independent_periods.py tests/test_refresh_policy.py tests/jobs/test_daily_refresh.py tests/test_download_t100.py tests/test_audit_fixes.py tests/jobs/test_snapshot_store.py -q
   check:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
@@ -140,7 +140,7 @@ jobs:
           python -m pip check
       - name: Regression tests before publication
         run: |
-          python -m pytest -c tooling/pytest.ini tests/test_source_portwatch.py tests/test_indicator_independent_periods.py tests/test_refresh_policy.py tests/test_source_pmi.py tests/test_source_foreign_labour.py tests/test_source_employment.py tests/jobs/test_daily_refresh.py tests/jobs/test_source_moet_prices.py tests/jobs/test_snapshot_store.py -q
+          python -m pytest -c tooling/pytest.ini tests/test_source_portwatch.py tests/test_indicator_independent_periods.py tests/test_refresh_policy.py tests/test_source_pmi.py tests/test_source_foreign_labour.py tests/test_source_employment.py tests/jobs/test_daily_refresh.py tests/jobs/test_source_moet_prices.py tests/jobs/test_snapshot_store.py tests/test_download_t100.py tests/test_audit_fixes.py -q
       - name: Restore validated raw download cache
         id: raw-cache
         uses: actions/cache/restore@v4
@@ -174,7 +174,7 @@ jobs:
           with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as out:
               out.write('\n| Source | Status | Detail |\n| --- | --- | --- |\n')
               for name, source in result['sources'].items():
-                  detail = source.get('error', '')
+                  detail = source.get('error') or source.get('update', {}).get('note', '')
                   try:
                       nested = json.loads(detail)
                       detail = nested.get(name, {}).get('note', detail)
@@ -185,6 +185,12 @@ jobs:
                   for kind, detail in source.get('source_results', {}).items():
                       message = str(detail.get('error', '')).replace('|', '&#124;').replace('\n', ' ')
                       out.write(f"| {name}/{kind} | {detail['status']} | {message} |\n")
+              omitted = result.get('scope', {}).get('not_attempted', [])
+              if omitted:
+                  out.write("\nNot attempted in this run: " + ", ".join(omitted) + "\n")
+              periods = path.parent / 'indicator-periods.json'
+              if periods.is_file():
+                  out.write("\nActual non-null observation periods for every published indicator: indicator-periods.json (artifact).\n")
           if result['status'] != 'ok':
               raise SystemExit('Some sources failed; validated successful sources were preserved. See artifacts for exact errors.')
       - name: Save source results and collection logs

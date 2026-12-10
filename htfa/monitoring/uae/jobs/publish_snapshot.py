@@ -112,6 +112,10 @@ def publish_daily(store, results_dir, *, bootstrap=False,
     if "moet_prices" in sources:
         seed_moet_history()
     summary = refresh(results_dir, sources=sources, collect_energy=not (local or moet_only))
+    # Report scope explicitly; an omitted Windows source is not a successful cloud source.
+    summary["scope"] = {"attempted": list(sources), "local_assigned": sorted(LOCAL_SOURCES - cloud_sources),
+                        "not_attempted": sorted(set(HIGH_FREQUENCY_SOURCES) - set(sources))}
+    (results_dir / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
     print(json.dumps(summary, ensure_ascii=False, default=str), flush=True)
     if not summary.get("installed"):
         raise RuntimeError("本次采集没有生成通过验证的快照")

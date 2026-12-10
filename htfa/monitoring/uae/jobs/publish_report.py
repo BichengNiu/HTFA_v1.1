@@ -45,6 +45,29 @@ def _insert_frame(con, table: str, frame: pd.DataFrame) -> None:
         con.unregister("_report_input")
 
 
+def indicator_periods(con) -> list[dict]:
+    """Read actual non-null observations, never a sheet's final date alone."""
+    rows = []
+    latest = {(index, column): (first, last, count) for index, column, first, last, count in con.execute(
+        "SELECT sheet_index, column_index, min(period), max(period), count(*) "
+        "FROM report.observations WHERE value IS NOT NULL AND isfinite(value) GROUP BY 1,2"
+    ).fetchall()}
+    for index, name, heading, width in con.execute(
+        "SELECT sheet_index,sheet_name,heading,column_count FROM report.sheets WHERE sheet_index > 0 ORDER BY sheet_index"
+    ).fetchall():
+        header = json.loads(heading)
+        for column in range(1, width):
+            indicator = header[1][column]
+            if indicator is None:
+                continue
+            first, last, count = latest.get((index, column), (None, None, 0))
+            rows.append({"sheet": name, "indicator": str(indicator), "column": column,
+                         "first_period": first.date().isoformat() if first else None,
+                         "latest_published_period": last.date().isoformat() if last else None,
+                         "observations": count})
+    return rows
+
+
 def publish_workbook(con, workbook_path: Path) -> dict:
     """Atomically publish all report series after workbook protocol validation.
 

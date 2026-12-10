@@ -5,6 +5,7 @@ SOURCES = (
     "baker_hughes",
     "oil_brent",
     "oil_dubai",
+    "oil_dubai_wb",
     "oil_opec",
     "cbuae",
     "ded",

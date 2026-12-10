@@ -10,6 +10,7 @@ import os
 import re
 from pathlib import Path
 import tempfile
+import time
 import zipfile
 
 from curl_cffi import requests
@@ -139,12 +140,40 @@ def download_year(session, year, directory):
         temporary.unlink(missing_ok=True)
 
 
+def download_year_with_retry(year, directory, *, attempts=3):
+    """Retry a complete form transaction, never a POST with stale view state."""
+    for attempt in range(attempts):
+        try:
+            with requests.Session(impersonate="chrome") as session:
+                return download_year(session, year, directory)
+        except requests.exceptions.RequestException as exc:
+            response = getattr(exc, "response", None)
+            status = getattr(response, "status_code", None)
+            if (status is not None and status not in {408, 429, 500, 502, 503, 504}) or attempt + 1 == attempts:
+                raise
+            headers = getattr(response, "headers", {}) or {}
+            retry_after = str(headers.get("Retry-After", ""))
+            delay = min(60, int(retry_after)) if retry_after.isdigit() else 2 ** (attempt + 1)
+            print(f"[BTS] {year}: transient request failure; retry {attempt + 2}/{attempts}", flush=True)
+            time.sleep(max(1, delay))
+
+
 def download_recent(directory, *, today=None):
     current = (today or date.today()).year
-    # 1990 establishes the historical no-data flag required by the source validator.
+    directory = Path(directory)
     years = sorted({1990, *range(current - 2, current + 1)})
-    with requests.Session(impersonate="chrome") as session:
-        counts = {year: download_year(session, year, directory) for year in years}
+    counts = {}
+    # Preserve the immutable, previously verified historical no-data marker.
+    # Recent annual files remain mutable and are always refreshed for revisions.
+    marker = directory / "uae_1990.nodata"
+    for year in reversed(years):
+        if year == 1990 and marker.is_file():
+            proof = marker.read_text(encoding="utf-8")
+            if FORM_URL in proof and proof.startswith("Verified official "):
+                counts[year] = 0
+                continue
+        counts[year] = download_year_with_retry(year, directory)
+    counts = dict(sorted(counts.items()))
     latest = json.loads(
         (Path(directory) / f"uae_{current}.source.json").read_text(encoding="utf-8")
     ) if counts[current] else None
