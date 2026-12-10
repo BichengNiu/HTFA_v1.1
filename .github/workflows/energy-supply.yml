@@ -7,8 +7,11 @@ on:
       - '.github/workflows/energy-supply.yml'
       - 'tooling/requirements/requirements-energy-collector.txt'
       - 'tooling/requirements/requirements-daily-collector.txt'
-      - 'htfa/monitoring/uae/jobs/source_portwatch.py'
-      - 'tests/test_source_portwatch.py'
+      - 'htfa/monitoring/uae/jobs/**'
+      - 'tests/test_source_*.py'
+      - 'tests/test_download_t100.py'
+      - 'tests/test_audit_fixes.py'
+      - 'tests/jobs/**'
       - 'htfa/monitoring/uae/jobs/source_pmi.py'
       - 'htfa/monitoring/uae/jobs/source_foreign_labour.py'
       - 'htfa/monitoring/uae/jobs/source_employment.py'
@@ -28,8 +31,11 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/energy-supply.yml'
-      - 'htfa/monitoring/uae/jobs/source_portwatch.py'
-      - 'tests/test_source_portwatch.py'
+      - 'htfa/monitoring/uae/jobs/**'
+      - 'tests/test_source_*.py'
+      - 'tests/test_download_t100.py'
+      - 'tests/test_audit_fixes.py'
+      - 'tests/jobs/**'
   schedule:
     # 09:00 Asia/Dubai (UTC+4), once per day.
     - cron: '0 5 * * *'
