@@ -108,3 +108,18 @@ def test_recent_year_refresh_retains_old_database_history(tmp_path, monkeypatch)
         with pytest.raises(ValueError, match="remove existing observations"):
             source.update(con, skip_download=True)
         assert con.execute("SELECT count(*) FROM dot_t100_monthly").fetchone()[0] == before
+
+
+def test_bts_form_requests_only_required_columns(tmp_path):
+    form = ('Latest Available Data: August 2026 ' +
+            ''.join(f'<input type="checkbox" name="{field}">' for field in
+                    (*source.FIELDS_REQUIRED, "EXTRA_COLUMN")))
+    def post(url, *, data, timeout):
+        assert "EXTRA_COLUMN" not in data
+        assert all(data[field] == "on" for field in source.FIELDS_REQUIRED)
+        return SimpleNamespace(content=archive(months=(8,)), raise_for_status=lambda: None)
+    session = SimpleNamespace(
+        get=lambda *a, **kw: SimpleNamespace(text=form, raise_for_status=lambda: None),
+        post=post,
+    )
+    assert downloader.download_year(session, 2026, tmp_path) == 2

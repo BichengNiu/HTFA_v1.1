@@ -94,7 +94,7 @@ def download_year(session, year, directory):
     if label is None:
         raise ValueError("BTS form lacks its latest available data month")
     available = datetime.strptime(" ".join(label.groups()), "%B %Y").strftime("%Y-%m")
-    payload = {**form.hidden, **{field: "on" for field in form.fields},
+    payload = {**form.hidden, **{field: "on" for field in FIELDS_REQUIRED},
                "cboGeography": "United Arab Emirates", "cboYear": str(year),
                "cboPeriod": "All", "chkDownloadZip": "on", "chkMergeSub": "on", "btnDownload": "Download"}
     response = session.post(FORM_URL, data=payload, timeout=180)

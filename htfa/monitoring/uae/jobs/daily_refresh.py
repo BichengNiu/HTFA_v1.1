@@ -144,6 +144,20 @@ def source_attempts(con):
     return result
 
 
+def _deferred_retry(name, outcome):
+    """One additional isolated attempt for observed intermittent source failures."""
+    if outcome.get("status") != "error":
+        return False
+    detail = str(outcome.get("error", ""))
+    if name == "dot_t100":
+        return "ConnectionError" in detail or "Timeout" in detail
+    if name == "fcsc":
+        # The same official export has succeeded in isolated runs. A single
+        # later attempt is bounded; no authentication or endpoint bypass.
+        return "HTTP Error 403" in detail or "HTTP Error 429" in detail or "Timeout" in detail
+    return False
+
+
 def refresh(results_dir, *, sources=HIGH_FREQUENCY_SOURCES, collect_energy=True, scope="unspecified"):
     """Install one validated pair while preserving every failed source baseline."""
     from htfa.monitoring.energy_supply.jobs.publish import install_pair, publication_lock
@@ -174,7 +188,9 @@ def refresh(results_dir, *, sources=HIGH_FREQUENCY_SOURCES, collect_energy=True,
         checkpoint = candidate / "checkpoint"
         checkpoint.mkdir()
         successful = []
-        for name in [*sources, *(["energy"] if collect_energy else [])]:
+        pending = [*sources, *(["energy"] if collect_energy else [])]
+        retried = set()
+        for name in pending:
             copy_pair(candidate, checkpoint)
             attempt_started = datetime.now(timezone.utc)
             print(f"[daily] {name}: started", flush=True)
@@ -199,6 +215,11 @@ def refresh(results_dir, *, sources=HIGH_FREQUENCY_SOURCES, collect_energy=True,
                 copy_pair(checkpoint, candidate)
                 detail = outcome.get("error", "Worker failed without error details")
                 print(f"[daily] {name}: failed; checkpoint restored: {detail}", flush=True)
+                if name not in retried and _deferred_retry(name, outcome):
+                    retried.add(name)
+                    pending.append(name)
+                    summary.setdefault("first_attempt_failures", {})[name] = outcome
+                    print(f"[daily] {name}: queued one deferred retry", flush=True)
             else:
                 successful.append(name)
                 print(f"[daily] {name}: {outcome.get('status', 'ok')}", flush=True)
