@@ -6,6 +6,8 @@ from htfa.preview.data.economic_workbook import SheetSeriesMetadata
 EIA_DAILY_SHEET = "日度_EIA"
 OPEC_MONTHLY_SHEET = "月度_OPEC"
 DUBAI_MONTHLY_SHEET = "月度_Dubai"
+DUBAI_WB_MONTHLY_SHEET = "月度_Dubai_WB"
+DUBAI_WB_PRICE_INDICATOR = ("迪拜现货（世界银行参考）", "迪拜原油月均价（世界银行）")
 RIG_COUNT_SHEET = "月度_贝克休斯"
 RIG_COUNT_INDICATOR = ("阿联酋石油活跃钻机数", "阿联酋石油活跃钻机数")
 EIA_PRICE_INDICATORS = (("布伦特现货", "布伦特现货"),)

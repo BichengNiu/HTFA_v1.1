@@ -110,6 +110,8 @@ def test_daily_failed_source_rolls_back_pair_and_finalization_is_atomic(tmp_path
     monkeypatch.setattr(snapshot_update, "inspect", lambda path: {})
     monkeypatch.setattr(snapshot_update, "validate_progress", lambda before, after: None)
     monkeypatch.setattr(daily_refresh, "validate_history", lambda *args, **kwargs: {"status": "ok"})
+    recorded = []
+    monkeypatch.setattr(daily_refresh, "record_source_attempt", lambda database, name, outcome, started, scope: recorded.append((name, outcome["status"])))
     def run(name, directory, results_dir):
         if name == "first":
             (directory / database.name).write_bytes(b"good-db")
@@ -127,6 +129,7 @@ def test_daily_failed_source_rolls_back_pair_and_finalization_is_atomic(tmp_path
         return {"status": final_status}
     monkeypatch.setattr(daily_refresh, "run_worker", run)
     result = daily_refresh.refresh(tmp_path / "results", sources=["first", "broken"], collect_energy=False)
+    assert recorded == [("first", "ok"), ("broken", "error")]
     assert result["status"] == ("partial" if final_status == "ok" else "error")
     assert database.read_bytes() == (b"good-db" if final_status == "ok" else b"original-db")
     assert excel.read_bytes() == (b"good-xlsx" if final_status == "ok" else b"original-xlsx")

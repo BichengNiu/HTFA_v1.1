@@ -211,7 +211,8 @@ def build_oil_rig_count_figure(
 
 
 def build_oil_price_figure(
-    revenue: pd.DataFrame, source_text: str, dubai_price: pd.Series
+    revenue: pd.DataFrame, source_text: str, dubai_price: pd.Series,
+    reference_price: pd.Series | None = None,
 ) -> Figure:
     """构建 Brent 与 Dubai 原油现货月均价格共轴折线图。"""
     brent_price = revenue[PRICE_COLUMN].rename(REVENUE_PRICE_LABEL)
@@ -223,8 +224,11 @@ def build_oil_price_figure(
         .dropna(how="all")
         .sort_index()
     )
+    if reference_price is not None and not reference_price.dropna().empty:
+        frame = frame.join(reference_price.rename("迪拜现货（世界银行参考）"), how="outer").sort_index()
     frame = through_last_complete_month(frame)
-    if any(frame[column].dropna().empty for column in frame.columns):
+    frame = frame.dropna(axis=1, how="all")
+    if not {REVENUE_PRICE_LABEL, DUBAI_PRICE_LABEL} <= set(frame.columns) or any(frame[column].dropna().empty for column in frame.columns):
         raise ValueError("Brent 与 Dubai 原油价格均需包含完整月份的有效观测")
     figure, returned_axis = plot_series(
         frame,
@@ -239,7 +243,7 @@ def build_oil_price_figure(
         note=source_note(source_text),
         note_loc="left",
         ax=create_report_axis(),
-        units={REVENUE_PRICE_LABEL: "美元/桶", DUBAI_PRICE_LABEL: "美元/桶"},
+        units={column: "美元/桶" for column in frame.columns},
     )
     axis = normalize_ts_axis(returned_axis)
     annotate_war(axis)

@@ -253,6 +253,8 @@ def test_monthly_aggregation_ignores_partial_latest_month() -> None:
                 *([6] * 14),
             ),
         ]
+        uae_rows = [(date(2026, 7, day), *uae_rows[0][1:]) for day in range(1, 32)] + uae_rows[1:]
+        choke_rows = [(date(2026, 7, day), *choke_rows[0][1:]) for day in range(1, 32)] + choke_rows[1:]
         con.executemany(
             "INSERT INTO detail.portwatch_uae_daily VALUES ("
             + ",".join("?" for _ in uae_rows[0])
@@ -269,8 +271,8 @@ def test_monthly_aggregation_ignores_partial_latest_month() -> None:
         observations = source._monthly_observations(con)
 
         assert [item.period for item in observations] == ["2026-07"]
-        assert observations[0].values[:3] == (10, 10, 10)
-        assert observations[0].values[-2:] == (5, 5)
+        assert observations[0].values[:3] == (310, 310, 310)
+        assert observations[0].values[-2:] == (155, 155)
     finally:
         con.close()
 
@@ -611,10 +613,10 @@ def test_online_update_verifies_registry_and_vintage_before_publishing_caches(
 
 
 @pytest.mark.parametrize("port_end,choke_end,expected", [
-    (date(2026, 7, 31), date(2026, 7, 30), (10, None)),
-    (date(2026, 7, 30), date(2026, 7, 31), (None, 5)),
-    (date(2026, 7, 31), None, (10, None)),
-    (None, date(2026, 7, 31), (None, 5)),
+    (date(2026, 7, 31), date(2026, 7, 30), (310, None)),
+    (date(2026, 7, 30), date(2026, 7, 31), (None, 155)),
+    (date(2026, 7, 31), None, (310, None)),
+    (None, date(2026, 7, 31), (None, 155)),
 ])
 def test_monthly_aggregation_independent_periods(port_end, choke_end, expected):
     with duckdb.connect(":memory:") as con:
@@ -623,10 +625,28 @@ def test_monthly_aggregation_independent_periods(port_end, choke_end, expected):
         con.execute(source.CHOKEPOINT_TABLE_DDL)
         if port_end:
             row = (port_end, "p1", "Port 1", "United Arab Emirates", "ARE", *([10] * 21))
-            con.execute("INSERT INTO detail.portwatch_uae_daily VALUES (" + ",".join("?" for _ in row) + ")", row)
+            con.executemany("INSERT INTO detail.portwatch_uae_daily VALUES (" + ",".join("?" for _ in row) + ")",
+                            [(port_end.replace(day=day), *row[1:]) for day in range(1, port_end.day + 1)])
         if choke_end:
             row = (choke_end, "chokepoint6", "Hormuz", *([5] * 14))
-            con.execute("INSERT INTO detail.portwatch_chokepoint_daily VALUES (" + ",".join("?" for _ in row) + ")", row)
+            con.executemany("INSERT INTO detail.portwatch_chokepoint_daily VALUES (" + ",".join("?" for _ in row) + ")",
+                            [(choke_end.replace(day=day), *row[1:]) for day in range(1, choke_end.day + 1)])
         observations = source._monthly_observations(con)
         assert [item.period for item in observations] == ["2026-07"]
         assert (observations[0].values[0], observations[0].values[-1]) == expected
+
+
+def test_month_end_with_internal_gap_is_not_published():
+    with duckdb.connect(":memory:") as con:
+        con.execute("CREATE SCHEMA detail")
+        con.execute(source.UAE_TABLE_DDL)
+        con.execute(source.CHOKEPOINT_TABLE_DDL)
+        rows = [(date(2026, 11, day), port, port, "UAE", "ARE", *([10] * 21))
+                for port in ("p1", "p2") for day in range(1, 31) if not (port == "p2" and day == 15)]
+        con.executemany("INSERT INTO detail.portwatch_uae_daily VALUES (" + ",".join("?" for _ in rows[0]) + ")", rows)
+        rows = [(date(2026, 11, day), "chokepoint6", "Hormuz", *([5] * 14)) for day in range(1, 31)]
+        con.executemany("INSERT INTO detail.portwatch_chokepoint_daily VALUES (" + ",".join("?" for _ in rows[0]) + ")", rows)
+        observation, = source._monthly_observations(con)
+        assert observation.period == "2026-11"
+        assert observation.values[0] is None
+        assert observation.values[-1] == 150
