@@ -80,7 +80,7 @@ jobs:
           python -m pip install 'pytest>=8,<10'
       - name: Regression tests
         run: |
-          python -m pytest -c tooling/pytest.ini tests/test_data_dubai_api_access.py tests/test_source_portwatch.py tests/test_source_oil_dubai_wb.py tests/test_source_oil_opec_pdf.py tests/test_indicator_independent_periods.py tests/test_refresh_policy.py tests/jobs/test_daily_refresh.py tests/test_download_t100.py tests/test_source_fcsc.py tests/test_audit_fixes.py tests/jobs/test_snapshot_store.py -q
+          python -m pytest -c tooling/pytest.ini tests/test_data_dubai_api_access.py tests/test_data_dubai_api_snapshot.py tests/test_source_portwatch.py tests/test_source_oil_dubai_wb.py tests/test_source_oil_opec_pdf.py tests/test_indicator_independent_periods.py tests/test_refresh_policy.py tests/jobs/test_daily_refresh.py tests/test_download_t100.py tests/test_source_fcsc.py tests/test_audit_fixes.py tests/jobs/test_snapshot_store.py -q
   check:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
@@ -148,7 +148,7 @@ jobs:
           python -m pip check
       - name: Regression tests before publication
         run: |
-          python -m pytest -c tooling/pytest.ini tests/test_data_dubai_api_access.py tests/test_source_portwatch.py tests/test_source_oil_dubai_wb.py tests/test_source_oil_opec_pdf.py tests/test_indicator_independent_periods.py tests/test_refresh_policy.py tests/test_source_pmi.py tests/test_source_foreign_labour.py tests/test_source_employment.py tests/jobs/test_daily_refresh.py tests/jobs/test_source_moet_prices.py tests/jobs/test_snapshot_store.py tests/test_download_t100.py tests/test_source_fcsc.py tests/test_audit_fixes.py -q
+          python -m pytest -c tooling/pytest.ini tests/test_data_dubai_api_access.py tests/test_data_dubai_api_snapshot.py tests/test_source_portwatch.py tests/test_source_oil_dubai_wb.py tests/test_source_oil_opec_pdf.py tests/test_indicator_independent_periods.py tests/test_refresh_policy.py tests/test_source_pmi.py tests/test_source_foreign_labour.py tests/test_source_employment.py tests/jobs/test_daily_refresh.py tests/jobs/test_source_moet_prices.py tests/jobs/test_snapshot_store.py tests/test_download_t100.py tests/test_source_fcsc.py tests/test_audit_fixes.py -q
       - name: Restore validated raw download cache
         id: raw-cache
         uses: actions/cache/restore@v4

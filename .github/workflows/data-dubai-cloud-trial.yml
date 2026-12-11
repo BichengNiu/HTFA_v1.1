@@ -26,6 +26,11 @@ on:
 permissions:
   contents: read
 
+# Both workflows share the same production gateway credential.
+concurrency:
+  group: data-dubai-production-gateway
+  cancel-in-progress: false
+
 jobs:
   baseline:
     runs-on: ubuntu-latest
