@@ -37,8 +37,7 @@ jobs:
           sys.path.insert(0, os.environ["GITHUB_WORKSPACE"])
 
           # These public endpoint paths and required schemas match the existing collectors.
-          # Bearer is a diagnostic hypothesis until the portal's How to use instructions
-          # or a successful authenticated response confirms this scheme.
+          # X-API-Key is a diagnostic hypothesis, not a confirmed portal specification.
           sources = {
               "ded": ("ded/ded_commerce_registry-open-api", "register_serial_number",
                       "register_serial_number,commerce_number,main_license_number,issue_date,commerce_register_type_desc_en,legal_type_desc_en,load_timestamp"),
@@ -53,7 +52,7 @@ jobs:
                   return None
 
           token = os.environ.get("DATA_DUBAI_PROD_ACCESS_TOKEN", "").strip()
-          report = {"environment": "PROD", "auth_scheme_probe": "Bearer",
+          report = {"environment": "PROD", "auth_scheme_probe": "X-API-Key",
                     "configured": bool(token), "status": "not_configured",
                     "publication_permitted": False, "sources": {}}
           if token:
@@ -66,7 +65,7 @@ jobs:
                       params = urllib.parse.urlencode({"page": page, "pageSize": 5,
                           "order_by": key, "order_dir": "asc", "column": columns})
                       request = urllib.request.Request("https://apis.data.dubai/open/" + route + "?" + params,
-                          headers={"Authorization": "Bearer " + token, "Accept": "application/json"})
+                          headers={"X-API-Key": token, "Accept": "application/json"})
                       try:
                           with opener.open(request, timeout=25) as response:
                               statuses.append(response.status)
