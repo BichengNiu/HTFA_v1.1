@@ -37,7 +37,7 @@ jobs:
           sys.path.insert(0, os.environ["GITHUB_WORKSPACE"])
 
           # These public endpoint paths and required schemas match the existing collectors.
-          # X-API-Key is a diagnostic hypothesis, not a confirmed portal specification.
+          # Authentication and limit/offset pagination follow the portal's How to use instructions.
           sources = {
               "ded": ("ded/ded_commerce_registry-open-api", "register_serial_number",
                       "register_serial_number,commerce_number,main_license_number,issue_date,commerce_register_type_desc_en,legal_type_desc_en,load_timestamp"),
@@ -52,7 +52,7 @@ jobs:
                   return None
 
           token = os.environ.get("DATA_DUBAI_PROD_ACCESS_TOKEN", "").strip()
-          report = {"environment": "PROD", "auth_scheme_probe": "X-API-Key",
+          report = {"environment": "PROD", "auth_scheme_probe": "x-gateway-apikey",
                     "configured": bool(token), "status": "not_configured",
                     "publication_permitted": False, "sources": {}}
           if token:
@@ -62,10 +62,10 @@ jobs:
                   unique = True
                   valid = True
                   for page in (1, 2):
-                      params = urllib.parse.urlencode({"page": page, "pageSize": 5,
-                          "order_by": key, "order_dir": "asc", "column": columns})
+                      params = urllib.parse.urlencode({"limit": 5, "offset": (page - 1) * 5,
+                          "order_by": key})
                       request = urllib.request.Request("https://apis.data.dubai/open/" + route + "?" + params,
-                          headers={"X-API-Key": token, "Accept": "application/json"})
+                          headers={"x-gateway-apikey": token, "Accept": "application/json"})
                       try:
                           with opener.open(request, timeout=25) as response:
                               statuses.append(response.status)
