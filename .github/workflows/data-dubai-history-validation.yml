@@ -20,8 +20,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: data-dubai-history-validation
-  cancel-in-progress: true
+  group: data-dubai-production-gateway
+  cancel-in-progress: false
 
 jobs:
   validate:

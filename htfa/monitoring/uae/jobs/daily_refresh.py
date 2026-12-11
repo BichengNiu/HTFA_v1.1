@@ -154,7 +154,12 @@ def _deferred_retry(name, outcome):
     if name in {"fcsc", "oil_opec"}:
         # The same official export has succeeded in isolated runs. A single
         # later attempt is bounded; no authentication or endpoint bypass.
-        return "HTTP Error 403" in detail or "HTTP Error 429" in detail or "Timeout" in detail
+        return any(marker in detail for marker in (
+            "HTTP Error 403", "HTTP Error 429", "403 Client Error",
+            "429 Client Error", "Timeout", "ConnectionError",
+        ))
+    if name == "moet_prices":
+        return "HTTP request failed after" in detail
     return False
 
 

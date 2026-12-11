@@ -143,3 +143,46 @@ def test_full_prod_scan_rejects_server_limit_cap(tmp_path):
 
     with pytest.raises(ApiError, match="Nonempty exact offset"):
         download_csv(Capped({}), "ded", tmp_path / "scan.csv", page_size=100, max_pages=2)
+
+
+def test_rate_limit_respects_retry_after_and_recovers(monkeypatch):
+    from htfa.monitoring.uae.jobs.data_dubai_api import ApiClient
+
+    delays = []
+    calls = []
+    class Response:
+        def __init__(self, status, headers=None):
+            self.status_code = status
+            self.headers = headers or {}
+        def json(self, **kwargs):
+            return {"results": [row(1)]}
+
+    class Session:
+        def request(self, *args, **kwargs):
+            calls.append(1)
+            return Response(429, {"Retry-After": "45"}) if len(calls) == 1 else Response(200)
+
+    monkeypatch.setattr("htfa.monitoring.uae.jobs.data_dubai_api.time.sleep", delays.append)
+    client = ApiClient(Session(), environment="PROD", access_token="test-token")
+    assert client.page("ded", page=1) == [row(1)]
+    assert len(calls) == 2 and 45 in delays
+
+
+def test_rate_limit_budget_fails_closed(monkeypatch):
+    from htfa.monitoring.uae.jobs.data_dubai_api import ApiClient
+
+    calls = []
+    class Response:
+        status_code = 429
+        headers = {"Retry-After": "301"}
+
+    class Session:
+        def request(self, *args, **kwargs):
+            calls.append(1)
+            return Response()
+
+    monkeypatch.setattr("htfa.monitoring.uae.jobs.data_dubai_api.time.sleep", lambda _: None)
+    client = ApiClient(Session(), environment="PROD", access_token="test-token")
+    with pytest.raises(ApiError, match="HTTP 429: retry interval exceeds"):
+        client.page("ded", page=1)
+    assert len(calls) == 1

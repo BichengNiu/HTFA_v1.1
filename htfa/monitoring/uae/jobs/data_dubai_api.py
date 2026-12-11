@@ -8,11 +8,13 @@ import os
 import sqlite3
 import tempfile
 import time
+from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 
 import requests
 
+from .refresh_policy import retry_delay
 from .verify_data_dubai_access import BASE_URLS, DATASETS, HEALTH_PATH, TOKEN_PATH
 
 # The existing DED aggregator prefers the legal-form descriptor, not the
@@ -52,22 +54,28 @@ class ApiClient:
                    access_token=os.environ.get("DATA_DUBAI_PROD_ACCESS_TOKEN", ""))
 
     def _request(self, method, path, **kwargs):
-        for attempt in range(3):
-            time.sleep(max(0.0, 1.1 - (time.monotonic() - self.last_request)))
+        # A production credential is shared across all dataset scans. Keep a
+        # conservative inter-request interval and a bounded cumulative cooldown.
+        interval = 3.0 if self.environment == "PROD" else 1.1
+        retry_budget = 300.0
+        for attempt in range(5):
+            time.sleep(max(0.0, interval - (time.monotonic() - self.last_request)))
             self.last_request = time.monotonic()
             try:
                 response = self.session.request(method, self.base + path,
                     timeout=30, allow_redirects=False, **kwargs)
             except requests.RequestException as exc:
-                if attempt == 2:
+                if attempt >= 2:
                     raise ApiError(f"Data Dubai network failure ({type(exc).__name__})") from None
                 time.sleep(2 ** attempt)
                 continue
-            if response.status_code in {429, 500, 502, 503, 504} and attempt < 2:
-                delay = response.headers.get("Retry-After", "")
-                if delay.isdigit() and int(delay) > 30:
-                    raise ApiError("Data Dubai retry interval exceeds request budget")
-                time.sleep(max(2 ** attempt, int(delay) if delay.isdigit() else 0))
+            if response.status_code in {429, 500, 502, 503, 504} and attempt < 4:
+                delay = retry_delay(response.headers.get("Retry-After", ""), attempt,
+                                    now=datetime.now(timezone.utc), budget_seconds=retry_budget)
+                if delay is None:
+                    raise ApiError(f"Data Dubai HTTP {response.status_code}: retry interval exceeds request budget")
+                retry_budget -= delay
+                time.sleep(delay)
                 continue
             if response.status_code != 200:
                 raise ApiError(f"Data Dubai HTTP {response.status_code}")
