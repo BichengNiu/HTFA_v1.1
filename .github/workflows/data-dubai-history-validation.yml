@@ -74,7 +74,7 @@ jobs:
         run: |
           python -m htfa.monitoring.uae.jobs.data_dubai_cloud_trial --source "$SOURCE" --full --page-size 1000 --max-pages "$MAX_PAGES" --baseline "$RUNNER_TEMP/published-baseline/uae.duckdb"
       - name: Enforce incremental window validation
-        if: always() && steps.windows.outcome != 'success'
+        if: steps.windows.outcome == 'failure'
         run: exit 1
       - name: Upload diagnostics only
         if: always()

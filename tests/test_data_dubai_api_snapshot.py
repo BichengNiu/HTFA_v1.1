@@ -129,7 +129,7 @@ def test_filtered_scan_preserves_filter_on_boundary_checks(tmp_path):
     result = download_csv(Filtered({1: [row(1)]}), "ded", tmp_path / "scan.csv",
                           page_size=10, max_pages=2, filter_expr=expression)
     assert result["terminal_empty_page"]
-    assert seen == [expression] * 4
+    assert seen == [expression] * 5
 
 
 def test_full_prod_scan_rejects_server_limit_cap(tmp_path):
