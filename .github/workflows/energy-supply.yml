@@ -81,6 +81,7 @@ jobs:
           python -m pip install -r tooling/requirements/requirements-daily-collector.txt
           python -m pip install 'pytest>=8,<10'
           python -m pip install 'git+https://github.com/BichengNiu/Ts.git@dcdf0cc15afc2fbdb8d82e27a1f5932d0f3bac1e#egg=Ts'
+          python -m pip install 'plotly==7.1.0' 'streamlit==1.64.0'
       - name: Regression tests
         run: |
           python -m pytest -c tooling/pytest.ini tests/test_data_dubai_api_access.py tests/test_data_dubai_api_snapshot.py tests/test_source_portwatch.py tests/test_source_oil_dubai_wb.py tests/test_source_oil_opec_pdf.py tests/test_indicator_independent_periods.py tests/analysis/uae/test_transport.py tests/test_refresh_policy.py tests/jobs/test_daily_refresh.py tests/test_download_t100.py tests/test_source_fcsc.py tests/test_audit_fixes.py tests/jobs/test_snapshot_store.py -q
