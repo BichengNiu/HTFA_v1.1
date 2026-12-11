@@ -49,3 +49,16 @@ def test_pdf_fallback_when_interactive_edition_unavailable(monkeypatch):
         rows, note = source_oil._prepare_opec(force=False, skip_download=False, con=con)
         assert rows[-1]["period"] == date(2026, 9, 30)
         assert "Official OPEC PDF" in note
+
+
+def test_both_official_endpoint_failures_remain_visible(monkeypatch):
+    def denied(**kwargs):
+        raise HTTPError(source_oil.OPEC_MOMR_HOME_URL, 403, "Forbidden", None, None)
+    def pdf_denied():
+        raise RuntimeError("HTTP Error 429")
+    monkeypatch.setattr(source_oil, "_download_opec", denied)
+    monkeypatch.setattr(source_oil, "_download_opec_pdf", pdf_denied)
+    with db.connect(":memory:") as con:
+        db.init_schema(con)
+        with pytest.raises(RuntimeError, match="interactive edition HTTP 403; official PDF: RuntimeError: HTTP Error 429"):
+            source_oil._prepare_opec(force=False, skip_download=False, con=con)

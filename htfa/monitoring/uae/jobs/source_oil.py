@@ -734,7 +734,15 @@ def _prepare_opec(*, force: bool, skip_download: bool, con) -> tuple[list[dict],
     except HTTPError as exc:
         if exc.code not in {403, 404, 408, 429, 500, 502, 503, 504}:
             raise
-        observations = _download_opec_pdf()
+        try:
+            observations = _download_opec_pdf()
+        except Exception as pdf_error:
+            # Preserve both endpoint failures; the fallback must not hide the
+            # original cause or turn a failed online attempt into a success.
+            raise RuntimeError(
+                f"OPEC interactive edition HTTP {exc.code}; official PDF: "
+                f"{type(pdf_error).__name__}: {pdf_error}"
+            ) from pdf_error
         note = f"Official OPEC PDF {OPEC_PDF_PAGE}; interactive edition HTTP {exc.code}"
     else:
         paths = [OPEC_RAW_PATH, *sorted(
