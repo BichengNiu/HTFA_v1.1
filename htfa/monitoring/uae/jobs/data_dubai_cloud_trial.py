@@ -12,6 +12,7 @@ import gzip
 import json
 import os
 import shutil
+from datetime import date
 from pathlib import Path
 
 import requests
@@ -40,8 +41,19 @@ def query_probe(client, source):
     date_field = DATE_FIELDS[source]
     latest = client.page(source, page=1, page_size=5, order_by=date_field, order_dir="desc")
     oldest = client.page(source, page=1, page_size=5, order_by=date_field, order_dir="asc")
-    newest = [str(row[date_field])[:10] for row in latest if row.get(date_field)]
-    earliest = [str(row[date_field])[:10] for row in oldest if row.get(date_field)]
+    def valid_dates(rows):
+        result = []
+        for row in rows:
+            try:
+                parsed = date.fromisoformat(str(row.get(date_field))[:10])
+            except ValueError:
+                continue
+            if parsed.year >= 1900:
+                result.append(parsed.isoformat())
+        return result
+
+    newest = valid_dates(latest)
+    earliest = valid_dates(oldest)
     result = {"latest_date_sample": max(newest, default=None), "earliest_date_sample": min(earliest, default=None)}
     if newest or earliest:
         day = max(newest or earliest)

@@ -128,8 +128,10 @@ class ApiClient:
                       "order_dir": order_dir, "column": ",".join(FIELDS[source])}
         if filter_expr is not None:
             params["filter"] = filter_expr
-        payload = self._request("GET", "/open/" + route, headers=self._headers(), params=params)
-        rows = payload.get("results")
+        if self.environment == "PROD":
+            rows = self._production_rows(route, params)
+        else:
+            rows = self._request("GET", "/open/" + route, headers=self._headers(), params=params).get("results")
         if not isinstance(rows, list) or len(rows) > page_size:
             raise ApiError("Invalid Data Dubai results page")
         for row in rows:
@@ -139,6 +141,26 @@ class ApiClient:
                 raise ApiError("Invalid Data Dubai primary key or scalar field")
         return [{field: row[field] for field in FIELDS[source]} for row in rows]
 
+    def _production_rows(self, route, params):
+        """Keep the original logical offset even when a timed-out page is split."""
+        try:
+            payload = self._request("GET", "/open/" + route, headers=self._headers(), params=params)
+            rows = payload.get("results")
+            if not isinstance(rows, list) or len(rows) > params["limit"]:
+                raise ApiError("Invalid Data Dubai results page")
+            return rows
+        except ApiError as exc:
+            if not str(exc).startswith("Data Dubai network failure") or params["limit"] <= 10:
+                raise
+        size = params["limit"]
+        half = size // 2
+        first = self._production_rows(route, dict(params, limit=half))
+        if len(first) != half:
+            return first
+        return first + self._production_rows(
+            route, dict(params, offset=params["offset"] + half, limit=size - half)
+        )
+
 
 def _digest(rows):
     return hashlib.sha256(json.dumps(rows, sort_keys=True, default=str,
@@ -146,7 +168,7 @@ def _digest(rows):
 
 
 def download_csv(client, source, destination, *, page_size=1000, max_pages=2000,
-                 sample_pages=None, order_dir="asc"):
+                 sample_pages=None, order_dir="asc", filter_expr=None):
     """Stream to a temporary file; reject duplicate keys, capped scans and changed endpoints.
 
     Full mode requires an explicit empty terminal page and stable first/last
@@ -158,6 +180,7 @@ def download_csv(client, source, destination, *, page_size=1000, max_pages=2000,
     if not 1 <= max_pages <= 20000 or (sample_pages is not None and not 1 <= sample_pages <= max_pages):
         raise ValueError("Invalid scan budget")
     key = DATASETS[source][1]
+    query = {"filter_expr": filter_expr} if filter_expr is not None else {}
     total = 0
     terminal = False
     first_digest = last_digest = None
@@ -169,7 +192,9 @@ def download_csv(client, source, destination, *, page_size=1000, max_pages=2000,
             writer = csv.DictWriter(out, fieldnames=FIELDS[source], extrasaction="ignore")
             writer.writeheader()
             for page in range(1, (sample_pages or max_pages) + 1):
-                rows = client.page(source, page=page, page_size=page_size, order_dir=order_dir)
+                rows = client.page(source, page=page, page_size=page_size, order_dir=order_dir, **query)
+                if page % 100 == 0:
+                    print(json.dumps({"source": source, "scan_pages": page, "rows_before_page": total}), flush=True)
                 if not rows:
                     terminal = True
                     break
@@ -189,10 +214,10 @@ def download_csv(client, source, destination, *, page_size=1000, max_pages=2000,
                 if not terminal:
                     raise ApiError("Scan page budget exhausted before empty terminal page")
                 for page, expected in ((1, first_digest), (last_page, last_digest)):
-                    rows = client.page(source, page=page, page_size=page_size, order_dir=order_dir)
+                    rows = client.page(source, page=page, page_size=page_size, order_dir=order_dir, **query)
                     if _digest(rows) != expected:
                         raise ApiError("Snapshot changed during scan")
-                if client.page(source, page=last_page + 1, page_size=page_size, order_dir=order_dir):
+                if client.page(source, page=last_page + 1, page_size=page_size, order_dir=order_dir, **query):
                     raise ApiError("Terminal page changed during scan")
         os.replace(staged, destination)
     return {"source": source, "rows": total, "pages": last_page, "page_size": page_size,

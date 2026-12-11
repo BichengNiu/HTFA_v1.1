@@ -98,3 +98,35 @@ def test_production_never_falls_back_to_stg_credentials():
 
     with pytest.raises(ApiError, match="Missing environment-specific"):
         ApiClient(None, environment="PROD", identifier="old", client_id="old", client_secret="old")
+
+
+def test_prod_timeout_splits_without_changing_logical_offset(monkeypatch):
+    from htfa.monitoring.uae.jobs.data_dubai_api import ApiClient
+
+    client = ApiClient(None, environment="PROD", access_token="test-only-token")
+    calls = []
+    def request(method, path, **kwargs):
+        p = kwargs["params"]
+        calls.append((p["offset"], p["limit"]))
+        if p["limit"] > 10:
+            raise ApiError("Data Dubai network failure (ReadTimeout)")
+        return {"results": [row(i) for i in range(p["offset"], p["offset"] + p["limit"])]}
+
+    monkeypatch.setattr(client, "_request", request)
+    result = client.page("ded", page=3, page_size=20)
+    assert calls == [(40, 20), (40, 10), (50, 10)]
+    assert [r[DATASETS["ded"][1]] for r in result] == list(range(40, 60))
+
+
+def test_filtered_scan_preserves_filter_on_boundary_checks(tmp_path):
+    expression = "issue_date>='2026-12-01' AND issue_date<'2026-12-02'"
+    seen = []
+    class Filtered(Client):
+        def page(self, source, *, page, **kwargs):
+            seen.append(kwargs["filter_expr"])
+            return super().page(source, page=page, **kwargs)
+
+    result = download_csv(Filtered({1: [row(1)]}), "ded", tmp_path / "scan.csv",
+                          page_size=10, max_pages=2, filter_expr=expression)
+    assert result["terminal_empty_page"]
+    assert seen == [expression] * 4
