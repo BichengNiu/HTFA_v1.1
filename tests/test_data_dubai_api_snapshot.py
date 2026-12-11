@@ -186,3 +186,24 @@ def test_rate_limit_budget_fails_closed(monkeypatch):
     with pytest.raises(ApiError, match="HTTP 429: retry interval exceeds"):
         client.page("ded", page=1)
     assert len(calls) == 1
+
+
+def test_exhausted_gateway_rate_limit_reports_only_safe_quota_metadata(monkeypatch):
+    from htfa.monitoring.uae.jobs.data_dubai_api import ApiClient
+
+    calls = []
+    class Response:
+        status_code = 429
+        headers = {"Retry-After": "1", "X-RateLimit-Remaining": "0",
+                   "X-RateLimit-Limit": "private-value"}
+    class Session:
+        def request(self, *args, **kwargs):
+            calls.append(1)
+            return Response()
+
+    monkeypatch.setattr("htfa.monitoring.uae.jobs.data_dubai_api.time.sleep", lambda _: None)
+    client = ApiClient(Session(), environment="PROD", access_token="private-token")
+    with pytest.raises(ApiError, match="X-RateLimit-Remaining=0") as exc:
+        client.page("ded", page=1)
+    assert len(calls) == 5
+    assert "private" not in str(exc.value)

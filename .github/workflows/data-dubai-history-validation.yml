@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
     inputs:
       full_scan:
-        description: Run bounded complete-history scan after window validation
+        description: Run bounded complete-history scan after successful window validation and confirmed gateway quota
         type: boolean
-        default: true
+        default: false
       max_pages:
         description: Maximum pages per source (1000 rows per page)
         type: number
@@ -59,13 +59,13 @@ jobs:
           SOURCE: ${{ matrix.source }}
         run: python -m htfa.monitoring.uae.jobs.data_dubai_history_audit --source "$SOURCE"
       - name: Download verified published baseline
-        if: github.event_name == 'push' || inputs.full_scan
+        if: steps.windows.outcome == 'success' && github.event_name == 'workflow_dispatch' && inputs.full_scan
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE: ${{ matrix.source }}
         run: python -m htfa.monitoring.uae.jobs.data_dubai_history_audit --source "$SOURCE" --baseline-directory "$RUNNER_TEMP/published-baseline"
       - name: Scan historical production records and compare published keys
-        if: github.event_name == 'push' || inputs.full_scan
+        if: steps.windows.outcome == 'success' && github.event_name == 'workflow_dispatch' && inputs.full_scan
         env:
           DATA_DUBAI_PROD_ACCESS_TOKEN: ${{ secrets.DATA_DUBAI_PROD_ACCESS_TOKEN }}
           HTFA_UAE_DATA_DIR: ${{ runner.temp }}/data-dubai-history-trial

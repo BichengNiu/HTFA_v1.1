@@ -78,6 +78,18 @@ class ApiClient:
                 time.sleep(delay)
                 continue
             if response.status_code != 200:
+                if response.status_code == 429:
+                    # Report only safe numeric quota metadata, never body,
+                    # credentials, request URL or arbitrary response headers.
+                    hints = []
+                    for name in ("Retry-After", "X-RateLimit-Limit",
+                                 "X-RateLimit-Remaining", "X-RateLimit-Reset",
+                                 "RateLimit-Limit", "RateLimit-Remaining", "RateLimit-Reset"):
+                        value = str(response.headers.get(name, "")).strip()
+                        if value.isascii() and value.isdecimal() and len(value) <= 15:
+                            hints.append(f"{name}={value}")
+                    suffix = "; " + ", ".join(hints) if hints else "; quota/reset not advertised"
+                    raise ApiError("Data Dubai HTTP 429" + suffix)
                 raise ApiError(f"Data Dubai HTTP {response.status_code}")
             try:
                 body = response.json(parse_float=Decimal)

@@ -175,6 +175,9 @@ def test_wam_cloud_uses_database_baseline_and_still_requires_online_scan(tmp_pat
     ("dot_t100", "ConnectionError: Connection reset by peer", True),
     ("fcsc", "HTTP Error 403", True),
     ("fcsc", "HTTP Error 429", True),
+    ("oil_opec", "403 Client Error: Forbidden", True),
+    ("moet_prices", "HTTP request failed after 3 attempts", True),
+    ("oil_opec", "ValueError: wrong secondary-source table", False),
     ("fcsc", "ValueError: historical data would be lost", False),
     ("portwatch", "ConnectionError", False),
 ])
