@@ -53,19 +53,18 @@ jobs:
           python -m pytest -c tooling/pytest.ini tests/test_data_dubai_api_snapshot.py tests/test_data_dubai_history_audit.py tests/test_data_dubai_api_access.py tests/test_source_ded.py tests/test_source_dld.py tests/test_source_dubai_customs_air.py -q
       - name: Reconcile complete bounded date windows
         id: windows
-        continue-on-error: true
         env:
           DATA_DUBAI_PROD_ACCESS_TOKEN: ${{ secrets.DATA_DUBAI_PROD_ACCESS_TOKEN }}
           SOURCE: ${{ matrix.source }}
         run: python -m htfa.monitoring.uae.jobs.data_dubai_history_audit --source "$SOURCE"
       - name: Download verified published baseline
-        if: github.event_name == 'push' || inputs.full_scan
+        if: success() && (github.event_name == 'push' || inputs.full_scan)
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE: ${{ matrix.source }}
         run: python -m htfa.monitoring.uae.jobs.data_dubai_history_audit --source "$SOURCE" --baseline-directory "$RUNNER_TEMP/published-baseline"
       - name: Scan historical production records and compare published keys
-        if: github.event_name == 'push' || inputs.full_scan
+        if: success() && (github.event_name == 'push' || inputs.full_scan)
         env:
           DATA_DUBAI_PROD_ACCESS_TOKEN: ${{ secrets.DATA_DUBAI_PROD_ACCESS_TOKEN }}
           HTFA_UAE_DATA_DIR: ${{ runner.temp }}/data-dubai-history-trial
@@ -73,9 +72,6 @@ jobs:
           MAX_PAGES: ${{ inputs.max_pages || 2000 }}
         run: |
           python -m htfa.monitoring.uae.jobs.data_dubai_cloud_trial --source "$SOURCE" --full --page-size 1000 --max-pages "$MAX_PAGES" --baseline "$RUNNER_TEMP/published-baseline/uae.duckdb"
-      - name: Enforce incremental window validation
-        if: steps.windows.outcome == 'failure'
-        run: exit 1
       - name: Upload diagnostics only
         if: always()
         uses: actions/upload-artifact@v4
