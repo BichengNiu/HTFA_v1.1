@@ -1,0 +1,115 @@
+name: Data Dubai production token preflight
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/data-dubai-prod-token.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: data-dubai-prod-token
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          lfs: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Probe three official production endpoints
+        env:
+          DATA_DUBAI_PROD_ACCESS_TOKEN: ${{ secrets.DATA_DUBAI_PROD_ACCESS_TOKEN }}
+        shell: python
+        run: |
+          import json, os, sys, time
+          import urllib.request, urllib.parse, urllib.error
+          from pathlib import Path
+          sys.path.insert(0, os.environ["GITHUB_WORKSPACE"])
+
+          # These public endpoint paths and required schemas match the existing collectors.
+          # Bearer is a diagnostic hypothesis until the portal's How to use instructions
+          # or a successful authenticated response confirms this scheme.
+          sources = {
+              "ded": ("ded/ded_commerce_registry-open-api", "register_serial_number",
+                      "register_serial_number,commerce_number,main_license_number,issue_date,commerce_register_type_desc_en,legal_type_desc_en,load_timestamp"),
+              "dld": ("dld/dld_transactions-open-api", "transaction_id",
+                      "actual_worth,instance_date,load_timestamp,project_number,property_type_en,property_usage_en,reg_type_en,trans_group_en,transaction_id"),
+              "dubai_customs_air": ("customs/customs_airway_bill_detail-open-api", "airwaybilldetailid",
+                      "airwaybilldetailid,airwaybillid,createddate,modifieddate,destairportcitycode,destairportcityid,destairportcityname,goodsdesc,isactive,numberofpieces,originairportcitycode,originairportcityid,originairportcityname,shipmenttypeid,shipmenttypename,volume,volumetypeid,volumetypename,weight,weighttypeid,weighttypename,load_timestamp"),
+          }
+
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+
+          token = os.environ.get("DATA_DUBAI_PROD_ACCESS_TOKEN", "").strip()
+          report = {"environment": "PROD", "auth_scheme_probe": "Bearer",
+                    "configured": bool(token), "status": "not_configured",
+                    "publication_permitted": False, "sources": {}}
+          if token:
+              opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+              for source, (route, key, columns) in sources.items():
+                  statuses, counts, missing, keys = [], [], set(), set()
+                  unique = True
+                  valid = True
+                  for page in (1, 2):
+                      params = urllib.parse.urlencode({"page": page, "pageSize": 5,
+                          "order_by": key, "order_dir": "asc", "column": columns})
+                      request = urllib.request.Request("https://apis.data.dubai/open/" + route + "?" + params,
+                          headers={"Authorization": "Bearer " + token, "Accept": "application/json"})
+                      try:
+                          with opener.open(request, timeout=25) as response:
+                              statuses.append(response.status)
+                              data = json.load(response)
+                      except urllib.error.HTTPError as exc:
+                          statuses.append(exc.code)
+                          valid = False
+                          break
+                      except Exception:
+                          valid = False
+                          statuses.append(0)
+                          break
+                      rows = data.get("results") if isinstance(data, dict) else None
+                      if not isinstance(rows, list) or len(rows) != 5 or any(
+                          data.get(k) for k in ("Exception", "exception", "fault", "error")
+                      ):
+                          valid = False
+                          break
+                      counts.append(len(rows))
+                      for row in rows:
+                          if not isinstance(row, dict):
+                              valid = False
+                              continue
+                          missing.update(set(columns.split(",")) - set(row))
+                          value = row.get(key)
+                          if value is None or value == "" or str(value) in keys:
+                              unique = False
+                          keys.add(str(value))
+                      time.sleep(1.1)
+                  ok = valid and statuses == [200, 200] and not missing and unique and counts == [5, 5]
+                  report["sources"][source] = {"status": "ok" if ok else "error",
+                      "http_statuses": statuses, "page_counts": counts,
+                      "missing_fields": sorted(missing), "distinct_keys": unique}
+              report["status"] = "ok" if all(x["status"] == "ok" for x in report["sources"].values()) else "error"
+          print(json.dumps(report), flush=True)
+          (Path(os.environ["RUNNER_TEMP"]) / "data-dubai-prod-token.json").write_text(json.dumps(report), encoding="utf-8")
+          if report["status"] != "ok":
+              raise SystemExit(1)
+      - name: Save non-sensitive diagnostic statistics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: data-dubai-prod-token-${{ github.run_id }}
+          path: ${{ runner.temp }}/data-dubai-prod-token.json
+          retention-days: 14
+          if-no-files-found: warn
