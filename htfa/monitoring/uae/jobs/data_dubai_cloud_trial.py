@@ -189,7 +189,10 @@ def main():
                 raise ValueError("Workbook sheet verification failed")
         finally:
             check.close()
-        history_ok = not args.full or report["history_comparison"]["status"] == "ok"
+        history_ok = not args.full or (
+            report["history_comparison"]["status"] == "ok"
+            and stats.get("full_history_quality", "ok") in {"ok", "passed", "pass"}
+        )
         report["status"] = "ok" if not report["empty_sheets"] and history_ok else "partial"
     except ApiError as exc:
         report["error"] = str(exc)

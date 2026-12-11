@@ -130,3 +130,16 @@ def test_filtered_scan_preserves_filter_on_boundary_checks(tmp_path):
                           page_size=10, max_pages=2, filter_expr=expression)
     assert result["terminal_empty_page"]
     assert seen == [expression] * 4
+
+
+def test_full_prod_scan_rejects_server_limit_cap(tmp_path):
+    class Capped(Client):
+        environment = "PROD"
+
+        def page(self, source, *, page, page_size, **kwargs):
+            offset = (page - 1) * page_size
+            values = list(range(1, 31))
+            return [row(i) for i in values[offset:offset + min(page_size, 10)]]
+
+    with pytest.raises(ApiError, match="Nonempty exact offset"):
+        download_csv(Capped({}), "ded", tmp_path / "scan.csv", page_size=100, max_pages=2)

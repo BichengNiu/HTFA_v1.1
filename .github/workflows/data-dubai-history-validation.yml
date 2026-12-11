@@ -21,7 +21,7 @@ permissions:
 
 concurrency:
   group: data-dubai-history-validation
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   validate:

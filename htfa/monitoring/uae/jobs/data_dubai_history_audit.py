@@ -70,7 +70,7 @@ def scan_window(client, source, start, end, *, page_size=1000, max_pages=100):
             records[identifier] = _digest([row])
         if len(rows) < page_size:
             # Do not assume a short response proves exhaustion.
-            tail = client.page(source, page=page + 1, page_size=page_size, filter_expr=expr)
+            tail = client.page(source, page=len(records) + 1, page_size=1, filter_expr=expr)
             if tail:
                 raise ApiError("Nonempty page after short page")
             return records

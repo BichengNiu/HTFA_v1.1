@@ -208,6 +208,12 @@ def download_csv(client, source, destination, *, page_size=1000, max_pages=2000,
                     raise ApiError("Duplicate primary key across or within pages") from None
                 writer.writerows(rows)
                 total += len(rows)
+                if (sample_pages is None and len(rows) < page_size
+                        and getattr(client, "environment", None) == "PROD"):
+                    # Test the exact next offset, not the next nominal page:
+                    # a server-side limit cap can otherwise silently skip records.
+                    if client.page(source, page=total + 1, page_size=1, order_dir=order_dir, **query):
+                        raise ApiError("Nonempty exact offset after short page")
             if not total:
                 raise ApiError("No Data Dubai records")
             if sample_pages is None:
