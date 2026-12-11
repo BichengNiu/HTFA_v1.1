@@ -28,20 +28,6 @@ class ApiError(RuntimeError):
     pass
 
 
-def _rate_limit_summary(response):
-    """Only report numeric, allowlisted quota headers, never keys or bodies."""
-    names = ("Retry-After", "RateLimit-Limit", "RateLimit-Remaining", "RateLimit-Reset",
-             "X-RateLimit-Limit", "X-RateLimit-Remaining", "X-RateLimit-Reset")
-    headers = getattr(response, "headers", {})
-    values = []
-    for name in names:
-        value = str(headers.get(name, "")).strip()
-        if value.isascii() and value.isdecimal() and len(value) <= 12:
-            values.append(f"{name}={value}")
-    return "; ".join(values) or "no numeric quota headers"
-
-
-
 class ApiClient:
     def __init__(self, session, *, environment, identifier="", client_id="", client_secret="", access_token=""):
         if environment not in BASE_URLS or not (
@@ -87,13 +73,24 @@ class ApiClient:
                 delay = retry_delay(response.headers.get("Retry-After", ""), attempt,
                                     now=datetime.now(timezone.utc), budget_seconds=retry_budget)
                 if delay is None:
-                    raise ApiError(f"Data Dubai HTTP {response.status_code}: retry interval exceeds request budget; {_rate_limit_summary(response)}")
+                    raise ApiError(f"Data Dubai HTTP {response.status_code}: retry interval exceeds request budget")
                 retry_budget -= delay
                 time.sleep(delay)
                 continue
             if response.status_code != 200:
-                detail = f": {_rate_limit_summary(response)}" if response.status_code == 429 else ""
-                raise ApiError(f"Data Dubai HTTP {response.status_code}{detail}")
+                if response.status_code == 429:
+                    # Report only safe numeric quota metadata, never body,
+                    # credentials, request URL or arbitrary response headers.
+                    hints = []
+                    for name in ("Retry-After", "X-RateLimit-Limit",
+                                 "X-RateLimit-Remaining", "X-RateLimit-Reset",
+                                 "RateLimit-Limit", "RateLimit-Remaining", "RateLimit-Reset"):
+                        value = str(response.headers.get(name, "")).strip()
+                        if value.isascii() and value.isdecimal() and len(value) <= 15:
+                            hints.append(f"{name}={value}")
+                    suffix = "; " + ", ".join(hints) if hints else "; quota/reset not advertised"
+                    raise ApiError("Data Dubai HTTP 429" + suffix)
+                raise ApiError(f"Data Dubai HTTP {response.status_code}")
             try:
                 body = response.json(parse_float=Decimal)
             except ValueError:

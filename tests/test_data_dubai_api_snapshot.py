@@ -188,23 +188,22 @@ def test_rate_limit_budget_fails_closed(monkeypatch):
     assert len(calls) == 1
 
 
-def test_exhausted_rate_limit_reports_only_numeric_allowlisted_headers(monkeypatch):
+def test_exhausted_gateway_rate_limit_reports_only_safe_quota_metadata(monkeypatch):
     from htfa.monitoring.uae.jobs.data_dubai_api import ApiClient
 
     calls = []
     class Response:
         status_code = 429
-        headers = {"X-RateLimit-Remaining": "0", "X-RateLimit-Limit": "100",
-                   "X-RateLimit-Reset": "not-a-number-secret", "Authorization": "private-token"}
+        headers = {"Retry-After": "1", "X-RateLimit-Remaining": "0",
+                   "X-RateLimit-Limit": "private-value"}
     class Session:
         def request(self, *args, **kwargs):
             calls.append(1)
             return Response()
+
     monkeypatch.setattr("htfa.monitoring.uae.jobs.data_dubai_api.time.sleep", lambda _: None)
-    client = ApiClient(Session(), environment="PROD", access_token="test-token")
-    with pytest.raises(ApiError, match="HTTP 429") as caught:
+    client = ApiClient(Session(), environment="PROD", access_token="private-token")
+    with pytest.raises(ApiError, match="X-RateLimit-Remaining=0") as exc:
         client.page("ded", page=1)
     assert len(calls) == 5
-    assert "X-RateLimit-Remaining=0" in str(caught.value)
-    assert "X-RateLimit-Limit=100" in str(caught.value)
-    assert "secret" not in str(caught.value) and "private-token" not in str(caught.value)
+    assert "private" not in str(exc.value)
