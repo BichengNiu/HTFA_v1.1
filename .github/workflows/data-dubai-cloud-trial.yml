@@ -21,7 +21,7 @@ on:
         description: Credential environment
         type: choice
         options: [STG, PROD]
-        default: STG
+        default: PROD
 
 permissions:
   contents: read
@@ -89,9 +89,9 @@ jobs:
       matrix:
         source: [ded, dld, dubai_customs_air]
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ inputs.full_snapshot && 330 || 15 }}
+    timeout-minutes: ${{ inputs.full_snapshot && 330 || 25 }}
     env:
-      DATA_DUBAI_ENV: ${{ inputs.environment || 'STG' }}
+      DATA_DUBAI_ENV: ${{ inputs.environment || 'PROD' }}
       GIT_LFS_SKIP_SMUDGE: '1'
       PYTHONUNBUFFERED: '1'
       PYTHONDONTWRITEBYTECODE: '1'
@@ -113,15 +113,16 @@ jobs:
       - name: Authenticated isolated collection
         env:
           HTFA_UAE_DATA_DIR: ${{ runner.temp }}/data-dubai-trial
-          DATA_DUBAI_IDENTIFIER: ${{ secrets[format('DATA_DUBAI_{0}_IDENTIFIER', inputs.environment || 'STG')] }}
-          DATA_DUBAI_API_KEY: ${{ secrets[format('DATA_DUBAI_{0}_CLIENT_ID', inputs.environment || 'STG')] }}
-          DATA_DUBAI_API_SECRET: ${{ secrets[format('DATA_DUBAI_{0}_CLIENT_SECRET', inputs.environment || 'STG')] }}
+          DATA_DUBAI_IDENTIFIER: ${{ secrets[format('DATA_DUBAI_{0}_IDENTIFIER', inputs.environment || 'PROD')] }}
+          DATA_DUBAI_API_KEY: ${{ secrets[format('DATA_DUBAI_{0}_CLIENT_ID', inputs.environment || 'PROD')] }}
+          DATA_DUBAI_API_SECRET: ${{ secrets[format('DATA_DUBAI_{0}_CLIENT_SECRET', inputs.environment || 'PROD')] }}
+          DATA_DUBAI_PROD_ACCESS_TOKEN: ${{ secrets.DATA_DUBAI_PROD_ACCESS_TOKEN }}
           SOURCE: ${{ matrix.source }}
           FULL: ${{ inputs.full_snapshot }}
           MAX_PAGES: ${{ inputs.max_pages || 2000 }}
         run: |
           args=(--source "$SOURCE" --max-pages "$MAX_PAGES")
-          if [[ "$FULL" == "true" ]]; then args+=(--full); fi
+          if [[ "$FULL" == "true" ]]; then args+=(--full --page-size 1000); else args+=(--page-size 100); fi
           python -m htfa.monitoring.uae.jobs.data_dubai_cloud_trial "${args[@]}"
       - name: Save statistics only
         if: always()

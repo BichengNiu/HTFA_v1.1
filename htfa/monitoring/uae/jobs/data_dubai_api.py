@@ -27,10 +27,14 @@ class ApiError(RuntimeError):
 
 
 class ApiClient:
-    def __init__(self, session, *, environment, identifier, client_id, client_secret):
-        if environment not in BASE_URLS or not all((identifier, client_id, client_secret)):
+    def __init__(self, session, *, environment, identifier="", client_id="", client_secret="", access_token=""):
+        if environment not in BASE_URLS or not (
+            access_token.strip() if environment == "PROD" else all((identifier, client_id, client_secret))
+        ):
             raise ApiError("Missing environment-specific Data Dubai configuration")
         self.session = session
+        self.environment = environment
+        self.access_token = access_token.strip() if environment == "PROD" else ""
         self.base = BASE_URLS[environment]
         self.identifier = identifier
         self.client_id = client_id
@@ -44,7 +48,8 @@ class ApiClient:
         return cls(session, environment=os.environ.get("DATA_DUBAI_ENV", "STG"),
                    identifier=os.environ.get("DATA_DUBAI_IDENTIFIER", ""),
                    client_id=os.environ.get("DATA_DUBAI_API_KEY", ""),
-                   client_secret=os.environ.get("DATA_DUBAI_API_SECRET", ""))
+                   client_secret=os.environ.get("DATA_DUBAI_API_SECRET", ""),
+                   access_token=os.environ.get("DATA_DUBAI_PROD_ACCESS_TOKEN", ""))
 
     def _request(self, method, path, **kwargs):
         for attempt in range(3):
@@ -53,9 +58,9 @@ class ApiClient:
             try:
                 response = self.session.request(method, self.base + path,
                     timeout=30, allow_redirects=False, **kwargs)
-            except requests.RequestException:
+            except requests.RequestException as exc:
                 if attempt == 2:
-                    raise ApiError("Data Dubai network failure") from None
+                    raise ApiError(f"Data Dubai network failure ({type(exc).__name__})") from None
                 time.sleep(2 ** attempt)
                 continue
             if response.status_code in {429, 500, 502, 503, 504} and attempt < 2:
@@ -78,6 +83,10 @@ class ApiClient:
         raise ApiError("Data Dubai request retry budget exhausted")
 
     def authenticate(self):
+        if self.environment == "PROD":
+            self.token = self.access_token
+            self.expires = float("inf")
+            return
         payload = self._request("POST", TOKEN_PATH,
             headers={"x-DDA-SecurityApplicationIdentifier": self.identifier, "Content-Type": "application/json"},
             json={"grant_type": "client_credentials", "client_id": self.client_id, "client_secret": self.client_secret})
@@ -97,6 +106,8 @@ class ApiClient:
             raise ApiError("Data Dubai health check failed")
 
     def _headers(self):
+        if self.environment == "PROD":
+            return {"x-gateway-apikey": self.token, "Accept": "application/json"}
         return {"Authorization": f"Bearer {self.token}", "Accept": "application/json"}
 
     def page(self, source, *, page, page_size=1000, order_by=None, order_dir="asc", filter_expr=None):
@@ -108,8 +119,13 @@ class ApiClient:
             raise ValueError("Invalid sort column")
         if not self.token or time.monotonic() >= self.expires:
             self.authenticate()
-        params = {"page": page, "pageSize": page_size, "order_by": order_by,
-                  "order_dir": order_dir, "column": ",".join(FIELDS[source])}
+        if self.environment == "PROD":
+            # Documented limit/offset; project required attributes locally.
+            params = {"limit": page_size, "offset": (page - 1) * page_size,
+                      "order_by": order_by, "order_dir": order_dir}
+        else:
+            params = {"page": page, "pageSize": page_size, "order_by": order_by,
+                      "order_dir": order_dir, "column": ",".join(FIELDS[source])}
         if filter_expr is not None:
             params["filter"] = filter_expr
         payload = self._request("GET", "/open/" + route, headers=self._headers(), params=params)
@@ -121,7 +137,7 @@ class ApiClient:
                 raise ApiError("Missing required Data Dubai fields")
             if row[key] in (None, "") or any(isinstance(row[field], (list, dict)) for field in FIELDS[source]):
                 raise ApiError("Invalid Data Dubai primary key or scalar field")
-        return rows
+        return [{field: row[field] for field in FIELDS[source]} for row in rows]
 
 
 def _digest(rows):

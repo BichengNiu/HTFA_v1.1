@@ -46,8 +46,8 @@ def query_probe(client, source):
     if newest or earliest:
         day = max(newest or earliest)
         result["filter_test_day"] = day
-        for label, expression in (("date_equal", f"{date_field}={day}"),
-                                  ("date_ge", f"{date_field}>={day}")):
+        for label, expression in (("date_equal", f"{date_field}='{day}'"),
+                                  ("date_ge", f"{date_field}>='{day}'")):
             try:
                 rows = client.page(source, page=1, page_size=5, filter_expr=expression)
                 dates = [str(row[date_field])[:10] for row in rows if row.get(date_field)]
@@ -113,6 +113,7 @@ def main():
     parser.add_argument("--source", choices=tuple(DATASETS), required=True)
     parser.add_argument("--full", action="store_true")
     parser.add_argument("--max-pages", type=int, default=2000)
+    parser.add_argument("--page-size", type=int, default=1000)
     args = parser.parse_args()
     from . import db
     from .paths import DATA_DIR, DB_PATH, WORKBOOK_PATH
@@ -126,22 +127,26 @@ def main():
         parser.error("Cloud trial requires a fresh isolated HTFA_UAE_DATA_DIR inside RUNNER_TEMP")
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     source = args.source
-    report = {"source": source, "sample_only": not args.full, "publication_permitted": False, "status": "error"}
+    report = {"environment": os.environ.get("DATA_DUBAI_ENV", "STG"), "source": source, "sample_only": not args.full, "publication_permitted": False, "status": "error"}
     try:
         with requests.Session() as session:
             session.trust_env = False
             client = ApiClient.from_environment(session)
-            report["query_probe"] = query_probe(client, source)
             raw = DATA_DIR / "sample.csv"
             if args.full:
-                report["download"] = download_csv(client, source, raw, max_pages=args.max_pages)
+                report["download"] = download_csv(client, source, raw, max_pages=args.max_pages, page_size=args.page_size)
             else:
                 first, last = DATA_DIR / "asc.csv", DATA_DIR / "desc.csv"
                 report["downloads"] = [
-                    download_csv(client, source, first, sample_pages=2, order_dir="asc"),
-                    download_csv(client, source, last, sample_pages=2, order_dir="desc"),
+                    download_csv(client, source, first, sample_pages=2, page_size=args.page_size, order_dir="asc"),
+                    download_csv(client, source, last, sample_pages=2, page_size=args.page_size, order_dir="desc"),
                 ]
                 report["sample_distinct_rows"] = _combine_samples(source, [first, last], raw)
+            print(json.dumps({"source": source, "stage": "download_verified", "download_rows": report.get("sample_distinct_rows", report.get("download", {}).get("rows"))}), flush=True)
+            try:
+                report["query_probe"] = query_probe(client, source)
+            except ApiError as exc:
+                report["query_probe"] = {"status": "error", "reason": str(exc)}
         workbook = Workbook()
         workbook.save(WORKBOOK_PATH)
         workbook.close()

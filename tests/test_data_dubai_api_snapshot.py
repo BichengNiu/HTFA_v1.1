@@ -64,3 +64,37 @@ def test_changed_snapshot_rejected(tmp_path):
 
     with pytest.raises(ApiError, match="Snapshot changed"):
         download_csv(Changing({}), "ded", tmp_path / "snapshot.csv", max_pages=2)
+
+
+def test_production_key_and_documented_pagination(monkeypatch):
+    from htfa.monitoring.uae.jobs.data_dubai_api import ApiClient
+
+    calls = []
+    class Response:
+        status_code = 200
+        def json(self, **kwargs):
+            return {"results": [dict(row(1), extra_field="discard")]}
+
+    class Session:
+        def request(self, method, url, **kwargs):
+            calls.append((method, url, kwargs))
+            return Response()
+
+    monkeypatch.setattr("htfa.monitoring.uae.jobs.data_dubai_api.time.sleep", lambda _: None)
+    client = ApiClient(Session(), environment="PROD", access_token="test-only-token")
+    assert client.page("ded", page=2, page_size=5) == [row(1)]
+    assert len(calls) == 1
+    method, url, kwargs = calls[0]
+    assert method == "GET" and url.startswith("https://apis.data.dubai/open/")
+    assert kwargs["headers"]["x-gateway-apikey"] == "test-only-token"
+    assert "Authorization" not in kwargs["headers"]
+    assert kwargs["params"]["limit"] == 5 and kwargs["params"]["offset"] == 5
+    assert "page" not in kwargs["params"] and "pageSize" not in kwargs["params"]
+    assert kwargs["allow_redirects"] is False
+
+
+def test_production_never_falls_back_to_stg_credentials():
+    from htfa.monitoring.uae.jobs.data_dubai_api import ApiClient
+
+    with pytest.raises(ApiError, match="Missing environment-specific"):
+        ApiClient(None, environment="PROD", identifier="old", client_id="old", client_secret="old")
