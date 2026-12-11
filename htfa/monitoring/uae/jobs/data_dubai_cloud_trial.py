@@ -126,7 +126,10 @@ def main():
     parser.add_argument("--full", action="store_true")
     parser.add_argument("--max-pages", type=int, default=2000)
     parser.add_argument("--page-size", type=int, default=1000)
+    parser.add_argument("--baseline", type=Path)
     args = parser.parse_args()
+    if args.full and (args.baseline is None or not args.baseline.is_file()):
+        parser.error("Full scans require a verified published baseline")
     from . import db
     from .paths import DATA_DIR, DB_PATH, WORKBOOK_PATH
     from htfa.monitoring.uae.contracts.paths import ASSETS_DIR
@@ -166,6 +169,9 @@ def main():
             db.init_schema(con)
             specs, stats = _pipeline(source, raw, con)
             report["database"] = stats
+            if args.full:
+                from .data_dubai_history_audit import compare_history
+                report["history_comparison"] = compare_history(con, args.baseline, source)
         # If a bounded sample cannot generate every sheet, do not fabricate values.
         report["empty_sheets"] = [spec["name"] for spec in specs if not spec["rows"]]
         valid_specs = [spec for spec in specs if spec["rows"]]
@@ -183,7 +189,8 @@ def main():
                 raise ValueError("Workbook sheet verification failed")
         finally:
             check.close()
-        report["status"] = "ok" if not report["empty_sheets"] else "partial"
+        history_ok = not args.full or report["history_comparison"]["status"] == "ok"
+        report["status"] = "ok" if not report["empty_sheets"] and history_ok else "partial"
     except ApiError as exc:
         report["error"] = str(exc)
     except Exception as exc:

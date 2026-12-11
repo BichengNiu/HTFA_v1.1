@@ -110,6 +110,12 @@ jobs:
       - name: Test API snapshot guards and existing collectors
         run: |
           python -m pytest -c tooling/pytest.ini tests/test_data_dubai_api_access.py tests/test_data_dubai_api_snapshot.py tests/test_source_ded.py tests/test_source_dld.py tests/test_source_dubai_customs_air.py -q
+      - name: Download verified baseline for full scan
+        if: inputs.full_snapshot
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE: ${{ matrix.source }}
+        run: python -m htfa.monitoring.uae.jobs.data_dubai_history_audit --source "$SOURCE" --baseline-directory "$RUNNER_TEMP/published-baseline"
       - name: Authenticated isolated collection
         env:
           HTFA_UAE_DATA_DIR: ${{ runner.temp }}/data-dubai-trial
@@ -122,7 +128,7 @@ jobs:
           MAX_PAGES: ${{ inputs.max_pages || 2000 }}
         run: |
           args=(--source "$SOURCE" --max-pages "$MAX_PAGES")
-          if [[ "$FULL" == "true" ]]; then args+=(--full --page-size 1000); else args+=(--page-size 100); fi
+          if [[ "$FULL" == "true" ]]; then args+=(--full --page-size 1000 --baseline "$RUNNER_TEMP/published-baseline/uae.duckdb"); else args+=(--page-size 100); fi
           python -m htfa.monitoring.uae.jobs.data_dubai_cloud_trial "${args[@]}"
       - name: Save statistics only
         if: always()

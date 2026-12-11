@@ -1,0 +1,88 @@
+name: Data Dubai production history validation
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/data-dubai-history-validation.yml'
+  workflow_dispatch:
+    inputs:
+      full_scan:
+        description: Run bounded complete-history scan after window validation
+        type: boolean
+        default: true
+      max_pages:
+        description: Maximum pages per source (1000 rows per page)
+        type: number
+        default: 2000
+
+permissions:
+  contents: read
+
+concurrency:
+  group: data-dubai-history-validation
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        source: [ded, dld, dubai_customs_air]
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    env:
+      DATA_DUBAI_ENV: PROD
+      PYTHONUNBUFFERED: '1'
+      GIT_LFS_SKIP_SMUDGE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          lfs: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install collector dependencies
+        run: |
+          python -m pip install -r tooling/requirements/requirements-daily-collector.txt
+          python -m pip install 'pytest>=8,<10'
+      - name: Test pagination, filters, history and source aggregation
+        run: |
+          python -m pytest -c tooling/pytest.ini tests/test_data_dubai_api_snapshot.py tests/test_data_dubai_history_audit.py tests/test_data_dubai_api_access.py tests/test_source_ded.py tests/test_source_dld.py tests/test_source_dubai_customs_air.py -q
+      - name: Reconcile complete bounded date windows
+        id: windows
+        continue-on-error: true
+        env:
+          DATA_DUBAI_PROD_ACCESS_TOKEN: ${{ secrets.DATA_DUBAI_PROD_ACCESS_TOKEN }}
+          SOURCE: ${{ matrix.source }}
+        run: python -m htfa.monitoring.uae.jobs.data_dubai_history_audit --source "$SOURCE"
+      - name: Download verified published baseline
+        if: github.event_name == 'push' || inputs.full_scan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE: ${{ matrix.source }}
+        run: python -m htfa.monitoring.uae.jobs.data_dubai_history_audit --source "$SOURCE" --baseline-directory "$RUNNER_TEMP/published-baseline"
+      - name: Scan historical production records and compare published keys
+        if: github.event_name == 'push' || inputs.full_scan
+        env:
+          DATA_DUBAI_PROD_ACCESS_TOKEN: ${{ secrets.DATA_DUBAI_PROD_ACCESS_TOKEN }}
+          HTFA_UAE_DATA_DIR: ${{ runner.temp }}/data-dubai-history-trial
+          SOURCE: ${{ matrix.source }}
+          MAX_PAGES: ${{ inputs.max_pages || 2000 }}
+        run: |
+          python -m htfa.monitoring.uae.jobs.data_dubai_cloud_trial --source "$SOURCE" --full --page-size 1000 --max-pages "$MAX_PAGES" --baseline "$RUNNER_TEMP/published-baseline/uae.duckdb"
+      - name: Enforce incremental window validation
+        if: always() && steps.windows.outcome != 'success'
+        run: exit 1
+      - name: Upload diagnostics only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: data-dubai-history-${{ matrix.source }}-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/data-dubai-incremental-audit.json
+            ${{ runner.temp }}/data-dubai-trial.json
+          if-no-files-found: warn
+          retention-days: 14
