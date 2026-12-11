@@ -105,6 +105,42 @@ jobs:
         run: |
           python -m pip install requests
           python -m htfa.monitoring.uae.jobs.verify_data_dubai_access
+      - name: Preserve STG preflight statistics
+        if: always()
+        shell: bash
+        run: |
+          if [[ -f "$RUNNER_TEMP/data-dubai-api-access.json" ]]; then
+            mv "$RUNNER_TEMP/data-dubai-api-access.json" "$RUNNER_TEMP/data-dubai-stg-access.json"
+          fi
+      - name: Check production OAuth configuration
+        id: prod_credentials
+        if: always()
+        env:
+          DATA_DUBAI_IDENTIFIER: ${{ secrets.DATA_DUBAI_PROD_IDENTIFIER }}
+          DATA_DUBAI_API_KEY: ${{ secrets.DATA_DUBAI_PROD_CLIENT_ID }}
+          DATA_DUBAI_API_SECRET: ${{ secrets.DATA_DUBAI_PROD_CLIENT_SECRET }}
+        shell: python
+        run: |
+          import json, os
+          from pathlib import Path
+          names = ("DATA_DUBAI_IDENTIFIER", "DATA_DUBAI_API_KEY", "DATA_DUBAI_API_SECRET")
+          configured = {name: bool(os.environ.get(name, "").strip()) for name in names}
+          ready = all(configured.values())
+          result = {"environment": "PROD", "oauth_fields_configured": configured, "ready": ready}
+          print(json.dumps(result))
+          (Path(os.environ["RUNNER_TEMP"]) / "data-dubai-prod-config.json").write_text(json.dumps(result), encoding="utf-8")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              output.write(f"ready={str(ready).lower()}\n")
+      - name: Verify production OAuth and three datasets if configured
+        if: steps.prod_credentials.outputs.ready == 'true'
+        env:
+          DATA_DUBAI_ENV: PROD
+          DATA_DUBAI_IDENTIFIER: ${{ secrets.DATA_DUBAI_PROD_IDENTIFIER }}
+          DATA_DUBAI_API_KEY: ${{ secrets.DATA_DUBAI_PROD_CLIENT_ID }}
+          DATA_DUBAI_API_SECRET: ${{ secrets.DATA_DUBAI_PROD_CLIENT_SECRET }}
+        run: |
+          python -m pip install requests
+          python -m htfa.monitoring.uae.jobs.verify_data_dubai_access
       - name: Save only non-sensitive diagnostics
         if: always()
         uses: actions/upload-artifact@v4
@@ -113,5 +149,7 @@ jobs:
           path: |
             ${{ runner.temp }}/data-dubai-network.json
             ${{ runner.temp }}/data-dubai-api-access.json
+            ${{ runner.temp }}/data-dubai-stg-access.json
+            ${{ runner.temp }}/data-dubai-prod-config.json
           if-no-files-found: warn
           retention-days: 14
