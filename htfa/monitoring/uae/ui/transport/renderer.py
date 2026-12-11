@@ -58,7 +58,6 @@ TRANSPORT_EXPLANATION = "\n- **港口货量**：由国际货币基金组织港�
 def _render_chart(
     st_obj: Any,
     data: TransportData,
-    last_month: pd.Period,
     *,
     title: str,
     figure_builder,
@@ -66,7 +65,7 @@ def _render_chart(
     chart_values: pd.DataFrame,
     download_values: pd.DataFrame | None = None,
     builder_kwargs: Mapping[str, Any],
-) -> None:
+) -> pd.Period:
     # Use each chart's own observation coverage, not the maritime cutoff.
     last_month = anchor_last_month(chart_values[list(download_columns)])
     source_text = "、".join(
@@ -104,10 +103,11 @@ def _render_chart(
         title=title,
         key=f"analysis.uae.transport.{download_columns[0]}.download",
     )
+    return last_month
 
 
 def _render_transport_metrics(
-    st_obj: Any, data: TransportData, last_month: pd.Period
+    st_obj: Any, data: TransportData
 ) -> None:
     """渲染交通物流板块的海运与航空运输月度指标卡。"""
     values = data.values.loc[
@@ -214,9 +214,10 @@ def render_transport_section(st_obj: Any, content: PublishedUAEData) -> dict[str
     try:
         with st_obj.spinner("正在读取交通物流数据..."):
             data = load_transport_data(content)
-        last_month = anchor_last_month(data.values)
+        # Do not require a shared maritime month before rendering any chart.
+        rendered_months: list[pd.Period] = []
         try:
-            _render_transport_metrics(st_obj, data, last_month)
+            _render_transport_metrics(st_obj, data)
         except (KeyError, TypeError, ValueError) as exc:
             st_obj.warning(f"交通物流指标卡未加载：{exc}")
         left, right = st_obj.columns(2, gap="small")
@@ -251,10 +252,9 @@ def render_transport_section(st_obj: Any, content: PublishedUAEData) -> dict[str
         )
         for cell, title, columns, unit, chart_values, download_values in chart_rows:
             try:
-                _render_chart(
+                rendered_month = _render_chart(
                     cell,
                     data,
-                    last_month,
                     title=title,
                     figure_builder=build_multi_series_figure,
                     download_columns=columns,
@@ -271,6 +271,7 @@ def render_transport_section(st_obj: Any, content: PublishedUAEData) -> dict[str
                         ),
                     },
                 )
+                rendered_months.append(rendered_month)
             except (KeyError, TypeError, ValueError) as exc:
                 cell.warning(f"{title}未加载：{exc}")
         row_columns = st_obj.columns(2, gap="small")
@@ -324,10 +325,9 @@ def render_transport_section(st_obj: Any, content: PublishedUAEData) -> dict[str
                 ]
                 if errors:
                     raise ValueError("；".join(errors))
-                _render_chart(
+                rendered_month = _render_chart(
                     cell,
                     data,
-                    last_month,
                     title=title,
                     figure_builder=build_dual_axis_figure,
                     download_columns=columns,
@@ -338,6 +338,7 @@ def render_transport_section(st_obj: Any, content: PublishedUAEData) -> dict[str
                         **builder_kwargs,
                     },
                 )
+                rendered_months.append(rendered_month)
             except (KeyError, TypeError, ValueError) as exc:
                 cell.warning(f"{title}未加载：{exc}")
         render_supplemental_charts(st_obj, content, TRANSPORT_CHARTS)
@@ -348,8 +349,10 @@ def render_transport_section(st_obj: Any, content: PublishedUAEData) -> dict[str
     except (KeyError, TypeError, ValueError, FileNotFoundError) as exc:
         st_obj.error(f"交通物流数据加载失败：{exc}")
         return {"status": "error", "message": str(exc)}
+    if not rendered_months:
+        return {"status": "error", "message": "交通物流主要图表均无有效完整月"}
     return {
         "status": "success",
         "source": content.name,
-        "as_of": last_month.strftime("%Y-%m"),
+        "as_of": max(rendered_months).strftime("%Y-%m"),
     }
