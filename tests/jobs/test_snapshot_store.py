@@ -193,3 +193,39 @@ def test_publisher_splits_local_from_cloud_sources(tmp_path, monkeypatch, option
     result = publish_snapshot.publish_daily(store, tmp_path, **options)
     assert result["status"] == "verified"
     assert bool(seed_calls) == ("moet_prices" in expected)
+
+
+def test_publisher_recollects_from_new_baseline_once(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from htfa.monitoring.uae.data.snapshot_store import SnapshotConflict
+
+    baselines = iter(("first", "second"))
+    downloaded, published, collected = [], [], []
+    def publish(path, *, previous):
+        published.append(previous)
+        if previous == "first":
+            raise SnapshotConflict("concurrent writer")
+        return SimpleNamespace(size=10, sha256="verified")
+    store = SimpleNamespace(current=lambda: next(baselines),
+                            download=lambda snapshot, path, **kwargs: downloaded.append(snapshot),
+                            publish=publish)
+    def collect(results_dir, **kwargs):
+        collected.append(1)
+        return {"installed": True}
+    monkeypatch.setattr(publish_snapshot, "refresh", collect)
+    result = publish_snapshot.publish_daily(store, tmp_path, data_dubai_only=True)
+    assert result["status"] == "verified"
+    assert downloaded == published == ["first", "second"]
+    assert len(collected) == 2
+    assert (tmp_path / "publication-conflict-attempt-1.json").is_file()
+
+
+def test_publisher_does_not_retry_unrelated_error(tmp_path, monkeypatch):
+    calls = []
+    def fail(*args, **kwargs):
+        calls.append(1)
+        raise RuntimeError("validation failed")
+    monkeypatch.setattr(publish_snapshot, "_publish_daily_once", fail)
+    with pytest.raises(RuntimeError, match="validation failed"):
+        publish_snapshot.publish_daily(None, tmp_path)
+    assert len(calls) == 1

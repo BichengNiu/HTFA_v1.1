@@ -194,20 +194,26 @@ def parse_cny_daily(text: str, period: date, url: str) -> list[dict]:
     raise ValueError(f"FX daily response has no onshore Chinese Yuan: {period}")
 
 
-def _download() -> list[dict]:
-    RAW_DIR.mkdir(parents=True, exist_ok=True)
-    effr_url = f"{EFFR_BASE}?startDate=2023-01-01&endDate={date.today()}"
-    plans = [("eibor.html", EIBOR_URL),
-             ("fx-page.html", FX_PAGE), ("dfm-page.html", DFM_PAGE),
-             ("effr.json", effr_url)]
+def _download_eibor():
+    path = RAW_DIR / "eibor.html"
+    download_file(EIBOR_URL, path, force=True, browser_transport=True)
+    return parse_eibor(path.read_text(encoding="utf-8"))
 
-    def fetch(item):
-        name, url = item
-        download_file(url, RAW_DIR / name, force=True, browser_transport=True)
 
-    with ThreadPoolExecutor(max_workers=5) as pool:
-        list(pool.map(fetch, plans))
+def _download_effr():
+    url = f"{EFFR_BASE}?startDate=2023-01-01&endDate={date.today()}"
+    path = RAW_DIR / "effr.json"
+    download_file(url, path, force=True, browser_transport=True)
+    return parse_effr(json.loads(path.read_text(encoding="utf-8")))
+
+
+def _collect_adx():
     _download_adx()
+    return parse_adx(json.loads((RAW_DIR / "adx.json").read_text(encoding="utf-8")))
+
+
+def _download_dfm():
+    download_file(DFM_PAGE, RAW_DIR / "dfm-page.html", force=True, browser_transport=True)
     # Discover the public API base from the official DFM client config.
     dfm_page = (RAW_DIR / "dfm-page.html").read_text(encoding="utf-8")
     match = re.search(r'apiBaseUrl:"(https://[^"\s]+)"', dfm_page)
@@ -225,8 +231,13 @@ def _download() -> list[dict]:
     payload = response.json()
     if isinstance(payload, str):
         payload = json.loads(payload)
-    parse_dfm(payload)
+    rows = parse_dfm(payload)
     (RAW_DIR / "dfm.json").write_text(json.dumps(payload), encoding="utf-8")
+    return rows
+
+
+def _download_cny():
+    download_file(FX_PAGE, RAW_DIR / "fx-page.html", force=True, browser_transport=True)
     page = (RAW_DIR / "fx-page.html").read_text(encoding="utf-8")
     links = _latest_fx_year_links(page)
 
@@ -255,6 +266,32 @@ def _download() -> list[dict]:
     return cny
 
 
+
+def _cached_cny():
+    rows = json.loads((RAW_DIR / "cny.json").read_text(encoding="utf-8"))
+    for row in rows:
+        row["period"] = date.fromisoformat(row["period"])
+    return rows
+
+
+def _groups(skip_download):
+    if not skip_download:
+        return (
+            ("eibor", (EIBOR_ON, EIBOR_YEAR), _download_eibor),
+            ("effr", (EFFR,), _download_effr),
+            ("dfm", (DFM,), _download_dfm),
+            ("adx", (ADX,), _collect_adx),
+            ("cny", (CNY,), _download_cny),
+        )
+    return (
+        ("eibor", (EIBOR_ON, EIBOR_YEAR), lambda: parse_eibor((RAW_DIR / "eibor.html").read_text(encoding="utf-8"))),
+        ("effr", (EFFR,), lambda: parse_effr(json.loads((RAW_DIR / "effr.json").read_text(encoding="utf-8")))),
+        ("dfm", (DFM,), lambda: parse_dfm(json.loads((RAW_DIR / "dfm.json").read_text(encoding="utf-8")))),
+        ("adx", (ADX,), lambda: parse_adx(json.loads((RAW_DIR / "adx.json").read_text(encoding="utf-8")))),
+        ("cny", (CNY,), _cached_cny),
+    )
+
+
 def _latest_fx_year_links(page: str) -> list[str]:
     """Use the latest published FX year, including at a calendar rollover."""
     candidates = {}
@@ -269,40 +306,51 @@ def _latest_fx_year_links(page: str) -> list[str]:
 
 
 def update(con, *, force: bool = False, skip_download: bool = False) -> dict:
-    """Refresh the six matched public series and upsert them in DuckDB."""
-    if not skip_download:
-        _download()
-    cny = json.loads((RAW_DIR / "cny.json").read_text(encoding="utf-8"))
-    for row in cny:
-        row["period"] = date.fromisoformat(row["period"])
-    rows = (parse_eibor((RAW_DIR / "eibor.html").read_text(encoding="utf-8"))
-            + parse_dfm(json.loads((RAW_DIR / "dfm.json").read_text(encoding="utf-8")))
-            + parse_adx(json.loads((RAW_DIR / "adx.json").read_text(encoding="utf-8")))
-            + parse_effr(json.loads((RAW_DIR / "effr.json").read_text(encoding="utf-8")))
-            + cny)
-    keys = [(r["period"], r["indicator"]) for r in rows]
-    if len(keys) != len(set(keys)):
-        raise ValueError("Public market inputs contain duplicate observation keys")
-    if set(r["indicator"] for r in rows) != set(INDICATORS):
-        raise ValueError("Public market inputs do not cover all six indicators")
+    """Refresh independent official groups; never reuse a failed online fetch."""
+    RAW_DIR.mkdir(parents=True, exist_ok=True)
+    con.execute(f"CREATE TABLE IF NOT EXISTS {TABLE} (period DATE, "
+                "indicator VARCHAR, value DOUBLE, source_url VARCHAR, "
+                "PRIMARY KEY(period, indicator))")
+    existing = dict(con.execute(f"SELECT indicator,max(period) FROM {TABLE} "
+                                "WHERE value IS NOT NULL GROUP BY 1").fetchall())
+    rows = []
+    source_results = {}
+    for group, indicators, collect in _groups(skip_download):
+        try:
+            batch = collect()
+            keys = [(r["period"], r["indicator"]) for r in batch]
+            if len(keys) != len(set(keys)) or {r["indicator"] for r in batch} != set(indicators):
+                raise ValueError("Public market group has missing indicators or duplicate keys")
+            periods = {}
+            for name in indicators:
+                dates = [r["period"] for r in batch if r["indicator"] == name and r["value"] is not None]
+                if not dates or (name in existing and max(dates) < existing[name]):
+                    raise ValueError(f"Public market source coverage regressed: {name}")
+                periods[name] = str(max(dates))
+            rows.extend(batch)
+            source_results[group] = {"status": "ok", "rows": len(batch), "latest_periods": periods}
+        except Exception as exc:
+            # A rejected group never contributes stale cache or replaces old observations.
+            source_results[group] = {"status": "error", "rows": 0,
+                                     "error": f"{type(exc).__name__}: {exc}"}
+    failed = [name for name, result in source_results.items() if result["status"] == "error"]
+    if not rows:
+        raise RuntimeError(f"All public market groups failed: {json.dumps(source_results, ensure_ascii=False)}")
     with db.transaction(con):
-        con.execute(f"CREATE TABLE IF NOT EXISTS {TABLE} (period DATE, "
-                    "indicator VARCHAR, value DOUBLE, source_url VARCHAR, "
-                    "PRIMARY KEY(period, indicator))")
-        existing = dict(con.execute(f"SELECT indicator,max(period) FROM {TABLE} GROUP BY 1").fetchall())
-        for name, prior in existing.items():
-            if max(r["period"] for r in rows if r["indicator"] == name) < prior:
-                raise ValueError(f"Public market source coverage regressed: {name}")
         con.executemany(f"INSERT OR REPLACE INTO {TABLE} VALUES (?,?,?,?)",
                         [(r["period"], r["indicator"], r["value"], r["source_url"]) for r in rows])
+        successful = {r["indicator"] for r in rows}
         db.upsert_dictionary_rows(con, [
             {"indicator_name": name, "frequency": "日", "unit": unit,
              "source": source, "type": "市场", "industry": "金融",
              "updated_at": date.today()} for name, (unit, source) in INDICATORS.items()
+            if name in successful
         ])
-    return {"status": "ok", "rows": len(rows),
-            "note": ("六个公开源指标已入库：DFM、ADX、EIBOR隔夜/1年、EFFR、CNY/AED；"
-                     f"ADX重复冲突日期留空{sum(r['indicator'] == ADX and r['value'] is None for r in rows)}条")}
+    return {"status": "partial" if failed else "ok", "rows": len(rows),
+            "note": f"公开市场指标成功 {len(successful)}/6；失败组：{', '.join(failed) or '无'}",
+            "source_results": source_results,
+            "source_periods": {name: result.get("latest_periods", {})
+                               for name, result in source_results.items()}}
 
 
 def merge(workbook_path: Path) -> dict:

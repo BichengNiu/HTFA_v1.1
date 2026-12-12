@@ -12,7 +12,7 @@ from zipfile import ZipFile
 
 from htfa.monitoring.uae.contracts.paths import ASSETS_DIR, PROJECT_ROOT
 from htfa.monitoring.uae.data.database import published_source
-from htfa.monitoring.uae.data.snapshot_store import REPOSITORY, ReleaseStore
+from htfa.monitoring.uae.data.snapshot_store import REPOSITORY, ReleaseStore, SnapshotConflict
 
 from .daily_refresh import HIGH_FREQUENCY_SOURCES, refresh
 from .data_dubai_proxy import SOURCES as DATA_DUBAI_SOURCES
@@ -92,7 +92,7 @@ def seed_moet_history():
         print(f"MOET history seeded: {result}", flush=True)
 
 
-def publish_daily(store, results_dir, *, bootstrap=False,
+def _publish_daily_once(store, results_dir, *, bootstrap=False,
                   data_dubai_only=False, local_only=False, moet_only=False, cloud_sources=()):
     cloud_sources = frozenset(cloud_sources) | VERIFIED_CLOUD_SOURCES | {"oil_opec"}
     if cloud_sources - LOCAL_SOURCES:
@@ -125,6 +125,18 @@ def publish_daily(store, results_dir, *, bootstrap=False,
         raise RuntimeError("本次采集没有生成通过验证的快照")
     published = store.publish(DATA_DIR, previous=previous)
     return {"status": "verified", "bytes": published.size, "sha256": published.sha256}
+
+
+def publish_daily(store, results_dir, **options):
+    """Retry a competing publication once, always from the new verified baseline."""
+    try:
+        return _publish_daily_once(store, results_dir, **options)
+    except SnapshotConflict:
+        summary = results_dir / "summary.json"
+        if summary.is_file():
+            shutil.copy2(summary, results_dir / "publication-conflict-attempt-1.json")
+        print("Concurrent publication detected; re-download latest baseline and recollect once", flush=True)
+        return _publish_daily_once(store, results_dir, **options)
 
 
 def main():
