@@ -41,6 +41,10 @@ def _snapshot(asset):
     return Snapshot(asset["id"], asset["name"], asset["size"], digest)
 
 
+class SnapshotConflict(RuntimeError):
+    """Another publisher advanced the verified baseline during collection."""
+
+
 class ReleaseStore:
     def __init__(self, repository=REPOSITORY, *, token=None):
         self.repository = repository
@@ -101,7 +105,7 @@ class ReleaseStore:
         """Upload under a unique name, verify it, then remove older snapshots."""
         release = self._release()
         if self._current(release) != previous:
-            raise RuntimeError("远端快照已变化，请重新采集")
+            raise SnapshotConflict("远端快照已变化，请重新采集")
         if release is None:
             response = self.session.post(
                 f"{self.api}/releases",
@@ -122,7 +126,7 @@ class ReleaseStore:
             name = f"htfa-snapshot-{digest}.zip"
             release = self._release()
             if self._current(release) != previous:
-                raise RuntimeError("远端快照已变化，请重新采集")
+                raise SnapshotConflict("远端快照已变化，请重新采集")
             if previous and previous.name == name:
                 self._remove_older_assets(release, previous)
                 return previous
@@ -146,7 +150,7 @@ class ReleaseStore:
         ]}
         if self._current(other_assets) != previous:
             self._delete_asset(published.asset_id)
-            raise RuntimeError("远端快照已变化，请重新采集")
+            raise SnapshotConflict("远端快照已变化，请重新采集")
         self._remove_older_assets(release, published)
         return published
 
