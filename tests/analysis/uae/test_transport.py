@@ -700,3 +700,26 @@ def test_figures_accept_ts_ndarray_axes(monkeypatch) -> None:
     )
     assert len(figure1.axes) == 1
     assert len(figure2.axes) == 1
+
+
+def test_section_renders_independent_nonoverlapping_maritime_months(monkeypatch):
+    from dataclasses import replace
+
+    data = load_transport_data(report_source(_workbook_bytes()))
+    values = data.values.astype(float).copy()
+    port = [UAE_PORT_IMPORT_TOTAL, UAE_PORT_EXPORT_TOTAL,
+            UAE_PORT_TANKER_IMPORT, UAE_PORT_TANKER_EXPORT]
+    strait = [HORMUZ_TOTAL_CALLS, HORMUZ_TANKER_CALLS]
+    values.loc[values.index != values.index[-1], port] = np.nan
+    values.loc[values.index != values.index[-2], strait] = np.nan
+    with pytest.raises(ValueError):
+        anchor_last_month(values)
+    monkeypatch.setattr(renderer, "load_transport_data",
+                        lambda *args, **kwargs: replace(data, values=values))
+    st_obj = MagicMock()
+    left, right = MagicMock(), MagicMock()
+    st_obj.columns.return_value = (left, right)
+    result = renderer.render_transport_section(st_obj, SimpleNamespace(name="test.xlsx"))
+    assert result["status"] == "success"
+    assert left.image.call_count >= 1 and right.image.call_count >= 1
+    st_obj.error.assert_not_called()
