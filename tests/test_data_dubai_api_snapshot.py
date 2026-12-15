@@ -7,6 +7,12 @@ from htfa.monitoring.uae.jobs.data_dubai_api import ApiError, FIELDS, download_c
 from htfa.monitoring.uae.jobs.verify_data_dubai_access import DATASETS
 
 
+@pytest.fixture(autouse=True)
+def local_fake_session(monkeypatch):
+    # Tests use fake traffic; exercise the production-host guard separately.
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+
+
 def row(value):
     data = dict.fromkeys(FIELDS["ded"], "")
     data[DATASETS["ded"][1]] = value
@@ -100,24 +106,6 @@ def test_production_never_falls_back_to_stg_credentials():
         ApiClient(None, environment="PROD", identifier="old", client_id="old", client_secret="old")
 
 
-def test_prod_timeout_splits_without_changing_logical_offset(monkeypatch):
-    from htfa.monitoring.uae.jobs.data_dubai_api import ApiClient
-
-    client = ApiClient(None, environment="PROD", access_token="test-only-token")
-    calls = []
-    def request(method, path, **kwargs):
-        p = kwargs["params"]
-        calls.append((p["offset"], p["limit"]))
-        if p["limit"] > 10:
-            raise ApiError("Data Dubai network failure (ReadTimeout)")
-        return {"results": [row(i) for i in range(p["offset"], p["offset"] + p["limit"])]}
-
-    monkeypatch.setattr(client, "_request", request)
-    result = client.page("ded", page=3, page_size=20)
-    assert calls == [(40, 20), (40, 10), (50, 10)]
-    assert [r[DATASETS["ded"][1]] for r in result] == list(range(40, 60))
-
-
 def test_filtered_scan_preserves_filter_on_boundary_checks(tmp_path):
     expression = "issue_date>='2026-12-01' AND issue_date<'2026-12-02'"
     seen = []
@@ -132,78 +120,58 @@ def test_filtered_scan_preserves_filter_on_boundary_checks(tmp_path):
     assert seen == [expression] * 5
 
 
-def test_full_prod_scan_rejects_server_limit_cap(tmp_path):
-    class Capped(Client):
+def test_full_production_scan_requires_portal_csv(tmp_path):
+    class Production:
         environment = "PROD"
 
-        def page(self, source, *, page, page_size, **kwargs):
-            offset = (page - 1) * page_size
-            values = list(range(1, 31))
-            return [row(i) for i in values[offset:offset + min(page_size, 10)]]
+        def page(self, *args, **kwargs):
+            pytest.fail("No request should be made for production full history")
 
-    with pytest.raises(ApiError, match="Nonempty exact offset"):
-        download_csv(Capped({}), "ded", tmp_path / "scan.csv", page_size=100, max_pages=2)
+    with pytest.raises(ApiError, match="official portal CSV"):
+        download_csv(Production(), "ded", tmp_path / "scan.csv")
 
 
-def test_rate_limit_respects_retry_after_and_recovers(monkeypatch):
-    from htfa.monitoring.uae.jobs.data_dubai_api import ApiClient
-
-    delays = []
-    calls = []
-    class Response:
-        def __init__(self, status, headers=None):
-            self.status_code = status
-            self.headers = headers or {}
-        def json(self, **kwargs):
-            return {"results": [row(1)]}
-
-    class Session:
-        def request(self, *args, **kwargs):
-            calls.append(1)
-            return Response(429, {"Retry-After": "45"}) if len(calls) == 1 else Response(200)
-
-    monkeypatch.setattr("htfa.monitoring.uae.jobs.data_dubai_api.time.sleep", delays.append)
-    client = ApiClient(Session(), environment="PROD", access_token="test-token")
-    assert client.page("ded", page=1) == [row(1)]
-    assert len(calls) == 2 and 45 in delays
-
-
-def test_rate_limit_budget_fails_closed(monkeypatch):
+def test_production_429_stops_all_requests_for_run(monkeypatch):
+    from types import SimpleNamespace
     from htfa.monitoring.uae.jobs.data_dubai_api import ApiClient
 
     calls = []
-    class Response:
-        status_code = 429
-        headers = {"Retry-After": "301"}
-
-    class Session:
-        def request(self, *args, **kwargs):
-            calls.append(1)
-            return Response()
+    def request(*args, **kwargs):
+        calls.append(1)
+        return SimpleNamespace(status_code=429, headers={"Retry-After": "1"})
 
     monkeypatch.setattr("htfa.monitoring.uae.jobs.data_dubai_api.time.sleep", lambda _: None)
-    client = ApiClient(Session(), environment="PROD", access_token="test-token")
-    with pytest.raises(ApiError, match="HTTP 429: retry interval exceeds"):
+    client = ApiClient(SimpleNamespace(request=request), environment="PROD", access_token="test-token")
+    with pytest.raises(ApiError, match="stopped without retry"):
         client.page("ded", page=1)
-    assert len(calls) == 1
+    with pytest.raises(ApiError, match="already stopped"):
+        client.page("dld", page=1)
+    assert calls == [1]
 
 
-def test_exhausted_gateway_rate_limit_reports_only_safe_quota_metadata(monkeypatch):
+def test_actions_never_requests_data_dubai(monkeypatch):
     from htfa.monitoring.uae.jobs.data_dubai_api import ApiClient
 
-    calls = []
-    class Response:
-        status_code = 429
-        headers = {"Retry-After": "1", "X-RateLimit-Remaining": "0",
-                   "X-RateLimit-Limit": "private-value"}
-    class Session:
-        def request(self, *args, **kwargs):
-            calls.append(1)
-            return Response()
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    client = ApiClient(None, environment="PROD", access_token="test-token")
+    with pytest.raises(ApiError, match="not GitHub Actions"):
+        client.page("dld", page=1)
+
+
+def test_production_timeout_does_not_retry_or_split(monkeypatch):
+    from types import SimpleNamespace
+
+    import requests
+
+    from htfa.monitoring.uae.jobs.data_dubai_api import ApiClient
+
+    offsets = []
+    def request(*args, **kwargs):
+        offsets.append((kwargs["params"]["offset"], kwargs["params"]["limit"]))
+        raise requests.exceptions.ReadTimeout("unlogged exception details")
 
     monkeypatch.setattr("htfa.monitoring.uae.jobs.data_dubai_api.time.sleep", lambda _: None)
-    client = ApiClient(Session(), environment="PROD", access_token="private-token")
-    with pytest.raises(ApiError, match="X-RateLimit-Remaining=0") as exc:
-        client.page("ded", page=1)
-    assert len(calls) == 5
-    assert "private" not in str(exc.value)
+    client = ApiClient(SimpleNamespace(request=request), environment="PROD", access_token="test-token")
+    with pytest.raises(ApiError, match=r"network failure \(ReadTimeout\)") as error:
+        client.page("dld", page=3, page_size=20)
+    assert "unlogged" not in str(error.value) and offsets == [(40, 20)]

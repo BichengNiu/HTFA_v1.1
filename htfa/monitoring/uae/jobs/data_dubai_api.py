@@ -44,6 +44,7 @@ class ApiClient:
         self.token = None
         self.expires = 0.0
         self.last_request = 0.0
+        self.production_rate_limited = False
 
     @classmethod
     def from_environment(cls, session):
@@ -54,8 +55,12 @@ class ApiClient:
                    access_token=os.environ.get("DATA_DUBAI_PROD_ACCESS_TOKEN", ""))
 
     def _request(self, method, path, **kwargs):
-        # A production credential is shared across all dataset scans. Keep a
-        # conservative inter-request interval and a bounded cumulative cooldown.
+        if os.getenv("GITHUB_ACTIONS") == "true":
+            raise ApiError("Data Dubai requests must run on a UAE host, not GitHub Actions")
+        if self.environment == "PROD":
+            if self.production_rate_limited:
+                raise ApiError("Data Dubai HTTP 429: production requests already stopped for this run")
+        # Retain staging backoff; production quota exhaustion is not transient.
         interval = 3.0 if self.environment == "PROD" else 1.1
         retry_budget = 300.0
         for attempt in range(5):
@@ -65,11 +70,14 @@ class ApiClient:
                 response = self.session.request(method, self.base + path,
                     timeout=30, allow_redirects=False, **kwargs)
             except requests.RequestException as exc:
-                if attempt >= 2:
+                if self.environment == "PROD" or attempt >= 2:
                     raise ApiError(f"Data Dubai network failure ({type(exc).__name__})") from None
                 time.sleep(2 ** attempt)
                 continue
-            if response.status_code in {429, 500, 502, 503, 504} and attempt < 4:
+            if response.status_code == 429 and self.environment == "PROD":
+                self.production_rate_limited = True
+                raise ApiError("Data Dubai HTTP 429: production quota or access limit; stopped without retry")
+            if self.environment != "PROD" and response.status_code in {429, 500, 502, 503, 504} and attempt < 4:
                 delay = retry_delay(response.headers.get("Retry-After", ""), attempt,
                                     now=datetime.now(timezone.utc), budget_seconds=retry_budget)
                 if delay is None:
@@ -148,10 +156,7 @@ class ApiClient:
                       "order_dir": order_dir, "column": ",".join(FIELDS[source])}
         if filter_expr is not None:
             params["filter"] = filter_expr
-        if self.environment == "PROD":
-            rows = self._production_rows(route, params)
-        else:
-            rows = self._request("GET", "/open/" + route, headers=self._headers(), params=params).get("results")
+        rows = self._request("GET", "/open/" + route, headers=self._headers(), params=params).get("results")
         if not isinstance(rows, list) or len(rows) > page_size:
             raise ApiError("Invalid Data Dubai results page")
         for row in rows:
@@ -160,26 +165,6 @@ class ApiClient:
             if row[key] in (None, "") or any(isinstance(row[field], (list, dict)) for field in FIELDS[source]):
                 raise ApiError("Invalid Data Dubai primary key or scalar field")
         return [{field: row[field] for field in FIELDS[source]} for row in rows]
-
-    def _production_rows(self, route, params):
-        """Keep the original logical offset even when a timed-out page is split."""
-        try:
-            payload = self._request("GET", "/open/" + route, headers=self._headers(), params=params)
-            rows = payload.get("results")
-            if not isinstance(rows, list) or len(rows) > params["limit"]:
-                raise ApiError("Invalid Data Dubai results page")
-            return rows
-        except ApiError as exc:
-            if not str(exc).startswith("Data Dubai network failure") or params["limit"] <= 10:
-                raise
-        size = params["limit"]
-        half = size // 2
-        first = self._production_rows(route, dict(params, limit=half))
-        if len(first) != half:
-            return first
-        return first + self._production_rows(
-            route, dict(params, offset=params["offset"] + half, limit=size - half)
-        )
 
 
 def _digest(rows):
@@ -195,6 +180,8 @@ def download_csv(client, source, destination, *, page_size=1000, max_pages=2000,
     pages. These checks are necessary but do not establish authoritative total
     row count or production readiness. Sample mode never claims completeness.
     """
+    if getattr(client, "environment", None) == "PROD" and sample_pages is None:
+        raise ApiError("Use official portal CSV for full history; production API is sample-only")
     destination = Path(destination)
     destination.parent.mkdir(parents=True, exist_ok=True)
     if not 1 <= max_pages <= 20000 or (sample_pages is not None and not 1 <= sample_pages <= max_pages):
@@ -228,12 +215,6 @@ def download_csv(client, source, destination, *, page_size=1000, max_pages=2000,
                     raise ApiError("Duplicate primary key across or within pages") from None
                 writer.writerows(rows)
                 total += len(rows)
-                if (sample_pages is None and len(rows) < page_size
-                        and getattr(client, "environment", None) == "PROD"):
-                    # Test the exact next offset, not the next nominal page:
-                    # a server-side limit cap can otherwise silently skip records.
-                    if client.page(source, page=total + 1, page_size=1, order_dir=order_dir, **query):
-                        raise ApiError("Nonempty exact offset after short page")
             if not total:
                 raise ApiError("No Data Dubai records")
             if sample_pages is None:

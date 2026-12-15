@@ -43,13 +43,15 @@
 
 ## 调度与远端验证
 
-- 可选 Actions Secret `HTFA_DATA_DUBAI_PROXY_URL` 为 DED、DLD、海关航空三个采集子进程配置 HTTP/HTTPS 代理；其他来源与 Release 发布不使用该配置。`cdn.data.dubai` 保持直连，代理用于门户和下载清单。配置必须是有权使用的代理 URL，凭据不入库、不入日志；目标站 TLS 校验保持启用。
-- 启用代理后，先手动运行 **Diagnose UAE source endpoints** 的 `data_dubai_proxy` 检查实时清单及 CDN 下载，再以 `verify_updates` 和 `verify_sources=ded,dld,dubai_customs_air` 验证隔离快照的完整入库与合并。出口国家或服务商标签不代表实际可用，检查失败不得视为采集恢复。
-- 当前由 Windows 负责的来源，在 **Diagnose UAE source endpoints** 中通过 `verify_updates` 的在线下载、入库、合并及历史校验后，可填入 Actions 仓库变量 `HTFA_UAE_CLOUD_SOURCES`，以逗号分隔来源名。确认云端正式发布后，可在 Windows 任务环境设置同一变量以避免重复采集。
+- Data.Dubai 门户和 API 仅从阿联酋境内访问。DED、DLD 和迪拜海关航空运单固定在本机采集，不接受 `HTFA_UAE_CLOUD_SOURCES` 覆盖，也不在 GitHub Actions 运行代理、预检或 API 扫描。其他来源仍可按原有验证流程调整。
+- 历史数据使用 UAE 本机从官方门户取得的完整 CSV（或官方 CSV 分片），走现有原始数据校验、DuckDB、Excel 与 Release 快照流程；不把 API 样本或原始 CSV 推送到仓库。三个数据集共享每账号每周 100 次，按首次生成令牌起每七天重置；生产请求遇到 429 立即停止，不自动重试或拆页。
+- 增量尚未启用。先在 UAE 本机准备官方 DLD 交易 CSV，通过本机环境变量 `DATA_DUBAI_PROD_ACCESS_TOKEN` 提供令牌后运行一次：
+  `runtime\python.exe -m htfa.monitoring.uae.jobs.data_dubai_dld_pilot --uae-local --official-csv "D:\HTFA\DLD_Transactions_ALL.csv" --date YYYY-MM-DD`。
+  日期选 CSV 覆盖的已结束交易日。最多请求一页（25 行），比较交易编号、登记日、交易类别及金额，只输出计数和匹配状态。匹配不证明全量、修订或删除覆盖；不写入 DuckDB，不发布。
 - MOET 由现有 HTFA Windows 日更任务采集。使用 **Diagnose UAE source endpoints** 的 `verify_updates` 和 `verify_sources=moet_prices` 验证官网完整快照。已有 Release 首次接入时从校验通过的 Git LFS 数据库合入 MOET 历史，再从同一数据库生成工作簿和报告。维护作业可用 `publish_snapshot --moet-only` 单独更新该来源，沿用 Release 基线及并发校验。
 
 - `.github/workflows/energy-supply.yml` 在迪拜时间每日 09:00 执行；17:17 检查当天是否有真实成功的发布任务，无成功记录才补跑。GitHub 调度可能延迟，不能保证准点。保活工作流独立运行。发布前必须通过三个采集器、回滚和质量策略的回归测试。
-- DED、DLD、迪拜海关航空运单、Baker Hughes、OPEC、FCSC CPI 和 MOET 由 Windows 计划任务 `HTFA Local Data Refresh` 每日迪拜时间 10:00 执行 `tooling/scripts/refresh_data_dubai.ps1`。任务使用已保存的 Git Credential Manager 凭据，需本机联网且任务账号已登录。候选数据及日志位于 `%LOCALAPPDATA%\HTFA\DataDubai`。两个发布入口均使用最新 Release 作为基线，远端基线变化时重新采集。
+- DED、DLD、迪拜海关航空运单由 Windows 计划任务 `HTFA Local Data Refresh` 每日迪拜时间 10:00 执行 `tooling/scripts/refresh_data_dubai.ps1`。任务使用已保存的 Git Credential Manager 凭据，需本机联网且任务账号已登录。候选数据及日志位于 `D:\HTFA\DataDubai`。两个发布入口均使用最新 Release 作为基线，远端基线变化时重新采集。
 - 更新范围以 `source_registry.py`、`daily_refresh.py` 为准。能源更新必须实际采集，不以重算旧事实宣称完成在线更新；部分成功须明确列出失败来源，全部失败不发布。
 - 每次从公开 GitHub Release `htfa-data` 的最新快照继续，保留源级回滚及历史完整性校验。使用一个 ZIP 打包完整 DuckDB 和对应 Excel；附件名包含 SHA-256，发布后核对 GitHub 返回的大小和摘要，再清理同一 Release 中的旧快照附件。下载时重新计算摘要。
 - 首次迁移在 GitHub Actions 手动运行 **Daily UAE and energy supply refresh**，勾选 `bootstrap` 从已验证的 Git LFS 基准初始化。此后计划任务自动发布，`remote-verification.json` 记录远端校验结果。发布使用工作流内置令牌。

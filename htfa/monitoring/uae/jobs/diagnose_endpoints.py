@@ -52,7 +52,8 @@ def endpoint_plans() -> list[tuple[str, str, dict]]:
         ("NY Fed EFFR", source_public_market.EFFR_BASE
          + f"?startDate=2023-01-01&endDate={date.today()}", {}),
     ]
-    for name, identifier in [("DED", 460521), ("DLD", 470061), ("Customs", 459114)]:
+    for name, identifier in ([] if os.getenv("GITHUB_ACTIONS") == "true" else
+                             [("DED", 460521), ("DLD", 470061), ("Customs", 459114)]):
         plans.extend([
             (f"{name} page", f"https://data.dubai/en/l/{identifier}", {}),
             (f"{name} manifest", "https://data.dubai/o/dda/data-services/"
@@ -190,6 +191,9 @@ def main() -> None:
     parser.add_argument("--data-dubai", action="store_true")
     parser.add_argument("--network", action="store_true")
     args = parser.parse_args()
+    in_actions = os.getenv("GITHUB_ACTIONS") == "true"
+    if in_actions and (args.network or args.data_dubai):
+        parser.error("Data Dubai diagnostics must run on a UAE host, not GitHub Actions")
     if args.network:
         diagnose_network()
         return
@@ -254,7 +258,7 @@ def main() -> None:
             context = browser.new_context()
             page = context.new_page()
             for name, url in [
-                ("Data Dubai", "https://data.dubai/en/l/470061"),
+                *([] if in_actions else [("Data Dubai", "https://data.dubai/en/l/470061")]),
                 ("Nepal PDF", "https://giwmscdnone.gov.np/media/pdf_upload/Final_merged_bbqpepk.pdf"),
             ]:
                 try:
@@ -277,6 +281,12 @@ def main() -> None:
         from .daily_refresh import refresh
         from .paths import DATA_DIR
 
+        sources = tuple(s.strip().lower() for s in
+                        os.environ.get("VERIFY_SOURCES", "foreign_labour,public_market").split(","))
+        if in_actions:
+            from .data_dubai_proxy import SOURCES
+            if SOURCES.intersection(sources):
+                parser.error("Data Dubai source verification must run on a UAE host, not GitHub Actions")
         if DATA_DIR.resolve() == ASSETS_DIR.resolve():
             parser.error("Update verification requires an isolated HTFA_UAE_DATA_DIR")
         store = ReleaseStore(REPOSITORY, token=os.environ.get("GH_TOKEN"))
@@ -287,7 +297,7 @@ def main() -> None:
         store.download(snapshot, DATA_DIR, include_workbook=True)
         summary = refresh(
             Path(os.environ["RUNNER_TEMP"]) / "source-verification",
-            sources=tuple(os.environ.get("VERIFY_SOURCES", "foreign_labour,public_market").split(",")),
+            sources=sources,
             collect_energy=False,
         )
         print(json.dumps(summary, ensure_ascii=False, default=str), flush=True)

@@ -5,6 +5,11 @@ import pytest
 from htfa.monitoring.uae.jobs.verify_data_dubai_access import DATASETS, verify_access
 
 
+@pytest.fixture(autouse=True)
+def local_fake_session(monkeypatch):
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+
+
 def response(status, payload):
     return SimpleNamespace(status_code=status, json=lambda: payload)
 

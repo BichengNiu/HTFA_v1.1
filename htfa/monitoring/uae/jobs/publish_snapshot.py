@@ -97,6 +97,10 @@ def _publish_daily_once(store, results_dir, *, bootstrap=False,
     cloud_sources = frozenset(cloud_sources) | VERIFIED_CLOUD_SOURCES | {"oil_opec"}
     if cloud_sources - LOCAL_SOURCES:
         raise ValueError("HTFA_UAE_CLOUD_SOURCES may list only sources eligible for Windows collection")
+    # Ignore stale repository/Windows overrides for UAE-only providers.
+    cloud_sources -= DATA_DUBAI_SOURCES
+    if os.getenv("GITHUB_ACTIONS") == "true" and (data_dubai_only or local_only):
+        raise ValueError("The local source publisher must run outside GitHub Actions")
     local = data_dubai_only or local_only
     source_group = DATA_DUBAI_SOURCES if data_dubai_only else LOCAL_SOURCES - cloud_sources
     sources = (("moet_prices",) if moet_only else

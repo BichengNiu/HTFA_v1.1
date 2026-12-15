@@ -46,6 +46,8 @@ def _request(session, method, url, **kwargs):
 
 def verify_access(session, identifier: str, client_id: str, client_secret: str, *, environment="STG") -> dict:
     """Check both gateway calls and two deterministic pages per dataset. No publication."""
+    if os.getenv("GITHUB_ACTIONS") == "true":
+        raise ValueError("Data Dubai access checks must run on a UAE host, not GitHub Actions")
     if environment not in BASE_URLS:
         raise ValueError("DATA_DUBAI_ENV must be STG or PROD")
     if not all(isinstance(v, str) and v.strip() for v in (identifier, client_id, client_secret)):

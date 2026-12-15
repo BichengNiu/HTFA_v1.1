@@ -165,16 +165,19 @@ def test_release_discards_stale_upload_when_another_writer_publishes(tmp_path, m
         ({"data_dubai_only": True}, {"ded", "dld", "dubai_customs_air"}, False),
         ({"moet_only": True}, {"moet_prices"}, False),
         ({"cloud_sources": ("dld", "fcsc")}, set(publish_snapshot.HIGH_FREQUENCY_SOURCES) - {
-            "ded", "dubai_customs_air",
+            "ded", "dld", "dubai_customs_air",
         }, True),
         ({"local_only": True, "cloud_sources": ("dld", "fcsc")}, {
-            "ded", "dubai_customs_air",
+            "ded", "dld", "dubai_customs_air",
         }, False),
-        ({"cloud_sources": publish_snapshot.LOCAL_SOURCES}, set(publish_snapshot.HIGH_FREQUENCY_SOURCES), True),
+        ({"cloud_sources": publish_snapshot.LOCAL_SOURCES},
+         set(publish_snapshot.HIGH_FREQUENCY_SOURCES) - {"ded", "dld", "dubai_customs_air"}, True),
     ],
 )
 def test_publisher_splits_local_from_cloud_sources(tmp_path, monkeypatch, options, expected, collect_energy):
     from types import SimpleNamespace
+
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
 
     def collect(results_dir, *, sources, **kwargs):
         assert set(sources) == expected
@@ -199,6 +202,7 @@ def test_publisher_recollects_from_new_baseline_once(tmp_path, monkeypatch):
     from types import SimpleNamespace
     from htfa.monitoring.uae.data.snapshot_store import SnapshotConflict
 
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
     baselines = iter(("first", "second"))
     downloaded, published, collected = [], [], []
     def publish(path, *, previous):
@@ -229,3 +233,9 @@ def test_publisher_does_not_retry_unrelated_error(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match="validation failed"):
         publish_snapshot.publish_daily(None, tmp_path)
     assert len(calls) == 1
+
+
+def test_actions_cannot_invoke_local_data_dubai_publisher(monkeypatch, tmp_path):
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    with pytest.raises(ValueError, match="must run outside GitHub Actions"):
+        publish_snapshot.publish_daily(None, tmp_path, data_dubai_only=True)
