@@ -47,6 +47,7 @@ htfa/monitoring/uae/assets/daily-candidate-*/
 /data/**
 !/data/**/
 !/data/**/README.md
+/data/DataDubai/
 
 # Binary reference material stays local
 /references-local/**

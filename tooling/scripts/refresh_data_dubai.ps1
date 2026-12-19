@@ -1,8 +1,11 @@
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
-$work = 'D:\HTFA\DataDubai'
+$work = Join-Path $repo 'data\DataDubai'
 $results = Join-Path $work 'results'
-New-Item -ItemType Directory -Path $results -Force | Out-Null
+$temp = Join-Path $work 'tmp'
+New-Item -ItemType Directory -Path $results, $temp -Force | Out-Null
+$env:TEMP = $temp
+$env:TMP = $temp
 $log = Join-Path $results 'task.log'
 Set-Content -LiteralPath $log -Value "Started $(Get-Date -Format o)" -Encoding UTF8
 $env:GIT_TERMINAL_PROMPT = '0'
